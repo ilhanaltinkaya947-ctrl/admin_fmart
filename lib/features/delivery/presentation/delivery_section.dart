@@ -25,6 +25,8 @@ const Map<String, String> _kYandexStatusRu = {
   'delivered': 'Доставлен',
   'delivered_finish': 'Доставка завершена',
   'returning': 'Возврат в магазин',
+  'return_arrived': 'Курьер вернулся в магазин',
+  'ready_for_return_confirmation': 'Ждёт подтверждения возврата',
   'returned': 'Возвращён',
   'returned_finish': 'Возврат завершён',
   'failed': 'Не удалась',

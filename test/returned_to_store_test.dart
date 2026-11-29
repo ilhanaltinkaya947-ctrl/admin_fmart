@@ -77,7 +77,10 @@ void main() {
     // section may be off screen and not built), with the same finished-claim
     // gate as «Заново вызвать курьера», on a freshly read order (M3).
     expect(src.contains('if (st is DeliveryReady && !isTerminalYandexStatus(st.status)) {'), isTrue);
-    expect(src.contains('await cubit.initByOrder(_order.id);'), isTrue);
+    expect(src.contains('''      await cubit.initByOrder(_order.id);
+      if (!mounted) return;
+      final st = cubit.state;'''), isTrue, reason: "critic H1': the claim is always re-read before the gate");
+    expect(src.contains('if (_actionLoading || _handingOver || _saving || _recalling) return;'), isTrue);
     expect(src.contains('if (_isPickup || !_showReturnedCard) {'), isTrue);
     expect(src.contains('recallRequest'), isFalse);
     final ds = File('lib/features/delivery/presentation/delivery_section.dart').readAsStringSync();

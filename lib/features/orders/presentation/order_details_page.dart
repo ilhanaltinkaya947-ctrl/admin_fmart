@@ -263,12 +263,11 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       bool ours(DeliveryState st) =>
           (st is DeliveryReady && st.orderId == _order.id) ||
           (st is DeliveryNoClaim && st.orderId == _order.id);
-      // Loading / error / idle / another order's state: read this order's
-      // claim first (critic M1, M2), never act on a guess.
-      if (!ours(cubit.state)) {
-        await cubit.initByOrder(_order.id);
-        if (!mounted) return;
-      }
+      // ALWAYS read this order's claim fresh (critic M1, M2, H1'): a cached
+      // state with our id can still say return_arrived minutes after Yandex
+      // moved to returned, and the gate below would refuse forever.
+      await cubit.initByOrder(_order.id);
+      if (!mounted) return;
       final st = cubit.state;
       if (!ours(st)) {
         say('Не удалось загрузить доставку. Проверьте соединение и попробуйте ещё раз.');
@@ -1597,7 +1596,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     String? reason,
     List<int> oosProductIds = const [],
   }) async {
-    if (_actionLoading || _handingOver || _saving) return;
+    // _recalling: a refund while a new courier is being created (critic L1).
+    if (_actionLoading || _handingOver || _saving || _recalling) return;
     final repo = context.read<OrdersRepository>();
     final storeState = context.read<StoreCubit>().state;
     Future<void> retry() =>
@@ -3987,7 +3987,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
                       // manager who reads that as "stuck" and taps «Отменить»
                       // lands a cancel on an order that is completing, which
                       // refunds a customer who is holding the bag.
-                      onPressed: (_actionLoading || _handingOver || _saving)
+                      onPressed: (_actionLoading || _handingOver || _saving || _recalling)
                           ? null
                           : _cancelOrder,
                       icon: const Icon(Icons.close, size: 18),
