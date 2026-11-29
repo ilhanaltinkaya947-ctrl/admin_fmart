@@ -556,10 +556,10 @@ void main() {
   });
 
   // ---------------------------------------------------------------- 5. version
-  group('1.3.2 (74)', () {
+  group('1.3.3 (75)', () {
     test('pubspec and the push extension carry the same version', () {
       expect(File('pubspec.yaml').readAsStringSync(),
-          contains('\nversion: 1.3.2+74\n'));
+          contains('\nversion: 1.3.3+75\n'));
       final pbx =
           File('ios/Runner.xcodeproj/project.pbxproj').readAsStringSync();
       // Debug, Release, Profile of the extension target.
@@ -571,8 +571,8 @@ void main() {
       expect(blocks.length, 3);
       for (final b in blocks) {
         final head = b.split('name = ').first;
-        expect(head, contains('MARKETING_VERSION = 1.3.2;'));
-        expect(head, contains('CURRENT_PROJECT_VERSION = 74;'));
+        expect(head, contains('MARKETING_VERSION = 1.3.3;'));
+        expect(head, contains('CURRENT_PROJECT_VERSION = 75;'));
       }
     });
   });

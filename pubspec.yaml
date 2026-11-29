@@ -2,7 +2,7 @@ name: admin_fmart
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 1.3.2+74
+version: 1.3.3+75
 
 environment:
   sdk: ^3.6.0

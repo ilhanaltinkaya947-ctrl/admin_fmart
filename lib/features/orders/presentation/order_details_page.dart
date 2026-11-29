@@ -29,6 +29,7 @@ import '../../auth/state/auth_cubit.dart';
 import '../models/refund_button.dart';
 import '../models/refund_summary.dart';
 import 'widgets/refund_summary_block.dart';
+import 'widgets/returned_to_store_card.dart';
 import '../models/cancel_reasons.dart';
 import 'widgets/order_flag_chip.dart';
 import '../../../core/services/order_watcher.dart' show unacceptedOrders;
@@ -193,7 +194,83 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   // unpaid hold); 'paid'/'processing'/'ready-for-delivery' allow cancel.
   bool get _canCancel {
     return const {'pending-payment', 'paid', 'processing', 'ready-for-delivery'}
-        .contains(_order.status.toLowerCase());
+            .contains(_order.status.toLowerCase()) ||
+        // 29.11 (nr29, order 100573): «Доставляется», but the server says the
+        // courier brought the goods back. order-service accepts this cancel
+        // (it refunds what is left); only the button was missing.
+        returnedAllowsCancel(_order.status, _order.returnedToStore);
+  }
+
+  // 29.11 (nr29): «Клиент не ответил» card.
+  final ValueNotifier<int> _recallRequest = ValueNotifier<int>(0);
+  bool _switchingPickup = false;
+
+  bool get _showReturnedCard =>
+      !_isPickup && showReturnedCard(_order.status, _order.returnedToStore);
+
+  Future<void> _confirmRedeliver() async {
+    if (_switchingPickup || _actionLoading) return;
+    _confirmOpen = true;
+    final bool? ok;
+    try {
+      ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('Доставить заказ №${_order.id} повторно?'),
+          content: const Text(
+              'Вызовем нового курьера Яндекса. Сначала позвоните клиенту и убедитесь, что он дома.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Назад')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Вызвать курьера')),
+          ],
+        ),
+      );
+    } finally {
+      _confirmOpen = false;
+    }
+    if (ok != true || !mounted) return;
+    _recallRequest.value++;
+  }
+
+  Future<void> _switchToPickup() async {
+    if (_switchingPickup || _actionLoading) return;
+    _confirmOpen = true;
+    final bool? ok;
+    try {
+      ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('Перевести заказ №${_order.id} в самовывоз?'),
+          content: const Text(
+              'Клиент заберёт заказ в магазине сам. Ему придёт уведомление, что заказ готов к выдаче. '
+              'Деньги за доставку этим не возвращаются: если договорились вернуть, сделайте «Возврат».'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Назад')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Перевести')),
+          ],
+        ),
+      );
+    } finally {
+      _confirmOpen = false;
+    }
+    if (ok != true || !mounted) return;
+    setState(() => _switchingPickup = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await context.read<OrdersRepository>().switchToPickup(_order.id);
+      if (!mounted) return;
+      messenger.showSnackBar(const SnackBar(content: Text('Заказ переведён в самовывоз')));
+    } on OrdersApiException catch (e) {
+      if (mounted) messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (_) {
+      if (mounted) {
+        messenger.showSnackBar(
+            const SnackBar(content: Text('Не удалось перевести заказ в самовывоз')));
+      }
+    } finally {
+      if (mounted) setState(() => _switchingPickup = false);
+    }
+    await _refetchOrderNow();
   }
 
   // Refund needs money to refund: only after payment landed and before
@@ -655,6 +732,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     _pollTimer?.cancel();
     _pollTimer = null;
     _reasonCtrl.dispose();
+    _recallRequest.dispose();
     super.dispose();
   }
 
@@ -3416,6 +3494,18 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           // 1.3.0 S1: the one next step, right under the status — not three
           // screens below «Отменить заказ».
           ..._pickupHandoverBlock(context),
+          if (_showReturnedCard) ...[
+            const SizedBox(height: 12),
+            ReturnedToStoreCard(
+              info: _order.returnedToStore!,
+              customerPhone: _customer?.phone,
+              busy: _switchingPickup || _actionLoading,
+              onRedeliver: _deliveryUnavailable ? null : _confirmRedeliver,
+              onSwitchToPickup:
+                  _order.returnedToStore!.canSwitchToPickup ? _switchToPickup : null,
+              onCancel: (_canCancel && !_handingOver && !_saving) ? _cancelOrder : null,
+            ),
+          ],
           // UX review H3 (S1): the items sit right under the next-step button,
           // with Покупатель / Сумма / Действия below — the picker no longer
           // scrolls past «Отменить заказ» to reach what they are picking.
@@ -3772,6 +3862,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
               items: cargoItems,
               customerPhone: _customer?.phone,
               customerName: (_customer == null) ? null : _customer!.fullName == '—' ? null : _customer!.fullName,
+              recallRequest: _recallRequest,
             ),
           ],
 

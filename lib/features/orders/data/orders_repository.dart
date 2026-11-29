@@ -186,6 +186,21 @@ class OrdersRepository {
   }
 
 
+  /// 29.11 (nr29) «Перевести в самовывоз»: a delivery order the courier
+  /// brought back becomes a pickup order ready at its store. No money moves.
+  /// The server is the gate (409 with a Russian `detail`: switch off, not a
+  /// returned order, a new courier is already on it, courier unknown).
+  Future<void> switchToPickup(int orderId) async {
+    try {
+      await api.dio.post('/gw/order/admin/$orderId/switch-to-pickup');
+    } on DioException catch (e) {
+      throw OrdersApiException(
+        _extractApiErrorMessage(e) ?? 'Не удалось перевести заказ в самовывоз',
+        statusCode: e.response?.statusCode,
+      );
+    }
+  }
+
   /// [reason] / [oosProductIds] (26.10): the last line's «Нет в наличии».
   /// order-service sizes the refund itself, releases stock and the promo, and
   /// hides those products at the store. A plain cancel sends no body, exactly

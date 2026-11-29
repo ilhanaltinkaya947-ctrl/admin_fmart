@@ -1,5 +1,7 @@
 import 'refund_state.dart';
 import 'refund_summary.dart';
+import 'returned_to_store.dart';
+export 'returned_to_store.dart';
 
 
 class OrdersPage {
@@ -177,6 +179,9 @@ class Order {
   /// 1.3.1: owed / refunded / pending from order-service; null on an older
   /// server, and then nothing built from it shows.
   final RefundSummary? refundSummary;
+  /// 29.11 (nr29): «Клиент не ответил, заказ вернулся в магазин»; null = not
+  /// such an order, an older server, or the switch is off.
+  final ReturnedToStore? returnedToStore;
 
   bool get hasAlcohol => alcoholClass == 'weak' || alcoholClass == 'strong';
 
@@ -223,6 +228,7 @@ class Order {
     this.customerPhoneLast4,
     this.scheduledReason,
     this.refundSummary,
+    this.returnedToStore,
   });
 
   /// True once a самовывоз order has sat past its hold deadline.
@@ -390,6 +396,7 @@ class Order {
     customerPhoneLast4: _str(j['customer_phone_last4']),
     scheduledReason: _str(j['scheduled_reason']),
     refundSummary: RefundSummary.tryParse(j['refund_summary']),
+    returnedToStore: ReturnedToStore.tryParse(j['returned_to_store']),
   );
 
   Order copyWith({
@@ -470,6 +477,7 @@ class Order {
         customerPhoneLast4: customerPhoneLast4,
         scheduledReason: scheduledReason,
         refundSummary: refundSummary,
+        returnedToStore: returnedToStore,
       );
 }
 

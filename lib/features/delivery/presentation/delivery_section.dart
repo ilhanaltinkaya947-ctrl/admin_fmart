@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -75,6 +76,12 @@ class YandexDeliverySection extends StatefulWidget {
 
   final String defaultTariffCode;
 
+  /// 29.11 (nr29): the «Клиент не ответил» card's «Доставить повторно». Each
+  /// increment asks this section for a new courier, exactly as its own
+  /// «Заново вызвать курьера» button does, and only when that button would be
+  /// shown (no claim, or the last claim is finished). Null = no card.
+  final ValueListenable<int>? recallRequest;
+
   const YandexDeliverySection({
     super.key,
     required this.orderId,
@@ -89,6 +96,7 @@ class YandexDeliverySection extends StatefulWidget {
     this.customerPhone,
     this.customerName,
     this.defaultTariffCode = 'yandex_price',
+    this.recallRequest,
   });
 
   @override
@@ -107,10 +115,66 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
 
     // Инициализация: найти claim по orderId (если есть)
     context.read<DeliveryCubit>().initByOrder(widget.orderId);
+    widget.recallRequest?.addListener(_onRecallRequest);
+  }
+
+  @override
+  void didUpdateWidget(covariant YandexDeliverySection old) {
+    super.didUpdateWidget(old);
+    if (old.recallRequest != widget.recallRequest) {
+      old.recallRequest?.removeListener(_onRecallRequest);
+      widget.recallRequest?.addListener(_onRecallRequest);
+    }
+    // The phone arrives after the customer loads; keep a field nobody typed in
+    // in step with it, so «Доставить повторно» does not stop at «Нужен телефон».
+    if (_phone.text.trim().isEmpty && (widget.customerPhone ?? '').isNotEmpty) {
+      _phone.text = widget.customerPhone!;
+    }
+    if (_name.text.trim().isEmpty && (widget.customerName ?? '').isNotEmpty) {
+      _name.text = widget.customerName!;
+    }
+  }
+
+  bool _recalling = false;
+
+  /// The card's «Доставить повторно» (nr29). Same gate as the
+  /// «Заново вызвать курьера» button below: a finished claim or none.
+  Future<void> _onRecallRequest() async {
+    if (!mounted || _recalling) return;
+    final cubit = context.read<DeliveryCubit>();
+    final st = cubit.state;
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String m) => messenger.showSnackBar(SnackBar(content: Text(m)));
+    if (st is DeliveryLoading) return;
+    final ours = (st is DeliveryReady && st.orderId == widget.orderId) ||
+        (st is DeliveryNoClaim && st.orderId == widget.orderId);
+    if (!ours) {
+      say('Загружаем доставку, нажмите ещё раз через пару секунд');
+      return;
+    }
+    if (st is DeliveryReady && !_isTerminalYandexStatus(st.status)) {
+      say('Яндекс ещё не закрыл прошлую доставку (${_yandexStatusRu(st.status)}). '
+          'Нажмите «Обновить статус» ниже и попробуйте снова.');
+      return;
+    }
+    _recalling = true;
+    try {
+      await _create();
+      if (!mounted) return;
+      final after = cubit.state;
+      if (after is DeliveryReady && !_isTerminalYandexStatus(after.status)) {
+        say('Новый курьер вызван');
+      } else if (after is DeliveryError) {
+        say('Не удалось вызвать курьера: ${after.message}');
+      }
+    } finally {
+      _recalling = false;
+    }
   }
 
   @override
   void dispose() {
+    widget.recallRequest?.removeListener(_onRecallRequest);
     _phone.dispose();
     _name.dispose();
     super.dispose();
