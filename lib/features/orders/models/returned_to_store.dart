@@ -11,13 +11,19 @@ const Set<String> kReturnedCardStatuses = {'ready-for-delivery', 'delivering'};
 
 class ReturnedToStore {
   final DateTime? at;
-  final String reason;
+  /// Yandex's return reason («Нет связи с получателем»); null = none given.
+  final String? reason;
+  /// The server read the reason as "could not reach the customer". Only then
+  /// the card says «Клиент не ответил»; a refusal or no reason reads
+  /// «Курьер вернул заказ» (payment review M1: never blame on a guess).
+  final bool noContact;
   final bool reminded;
   final bool canSwitchToPickup;
 
   const ReturnedToStore({
     required this.at,
     required this.reason,
+    required this.noContact,
     required this.reminded,
     required this.canSwitchToPickup,
   });
@@ -29,7 +35,8 @@ class ReturnedToStore {
     final reason = raw['reason'];
     return ReturnedToStore(
       at: raw['at'] is String ? DateTime.tryParse(raw['at'] as String)?.toLocal() : null,
-      reason: reason is String && reason.trim().isNotEmpty ? reason.trim() : 'Нет связи с получателем',
+      reason: reason is String && reason.trim().isNotEmpty ? reason.trim() : null,
+      noContact: raw['no_contact'] == true,
       reminded: raw['reminded'] == true,
       canSwitchToPickup: raw['can_switch_to_pickup'] == true,
     );

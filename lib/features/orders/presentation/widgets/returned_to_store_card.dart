@@ -58,10 +58,10 @@ class ReturnedToStoreCard extends StatelessWidget {
             children: [
               const Icon(Icons.phone_missed_outlined, color: _brand, size: 22),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Клиент не ответил',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _ink),
+                  info.noContact ? 'Клиент не ответил' : 'Курьер вернул заказ',
+                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: _ink),
                 ),
               ),
               if (busy)
@@ -74,9 +74,8 @@ class ReturnedToStoreCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            at.isEmpty
-                ? 'Курьер вернул заказ в магазин. Причина: ${info.reason}.'
-                : 'Курьер вернул заказ в магазин в $at. Причина: ${info.reason}.',
+            '${at.isEmpty ? 'Курьер вернул заказ в магазин.' : 'Курьер вернул заказ в магазин в $at.'} '
+            '${info.reason == null ? 'Яндекс не указал причину.' : 'Причина: ${info.reason}.'}',
             style: const TextStyle(fontSize: 14, height: 1.35, color: _ink),
           ),
           const SizedBox(height: 10),

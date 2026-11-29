@@ -9,9 +9,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:admin_fmart/features/orders/models/order_models.dart';
 import 'package:admin_fmart/features/orders/presentation/widgets/returned_to_store_card.dart';
 
-Map<String, dynamic> _block({bool pickup = true, bool reminded = false}) => {
+Map<String, dynamic> _block({bool pickup = true, bool reminded = false, bool noContact = true}) => {
       'at': '2026-11-29T04:45:32+00:00',
       'reason': 'Нет связи с получателем',
+      'no_contact': noContact,
       'reminded': reminded,
       'can_switch_to_pickup': pickup,
     };
@@ -23,7 +24,9 @@ void main() {
     test('absent / malformed = no card', () {
       expect(ReturnedToStore.tryParse(null), isNull);
       expect(ReturnedToStore.tryParse('x'), isNull);
-      expect(ReturnedToStore.tryParse(<String, dynamic>{})!.reason, 'Нет связи с получателем');
+      final empty = ReturnedToStore.tryParse(<String, dynamic>{})!;
+      expect(empty.reason, isNull);
+      expect(empty.noContact, isFalse);
     });
     test('fields', () {
       final r = ReturnedToStore.tryParse(_block())!;
@@ -70,10 +73,16 @@ void main() {
     final src = File('lib/features/orders/presentation/order_details_page.dart').readAsStringSync();
     expect(src.contains('returnedAllowsCancel(_order.status, _order.returnedToStore)'), isTrue);
     expect(src.contains('ReturnedToStoreCard('), isTrue);
-    expect(src.contains('recallRequest: _recallRequest,'), isTrue);
+    // critic H1: the recall runs in the page on the cubit (the delivery
+    // section may be off screen and not built), with the same finished-claim
+    // gate as «Заново вызвать курьера», on a freshly read order (M3).
+    expect(src.contains('if (st is DeliveryReady && !isTerminalYandexStatus(st.status)) {'), isTrue);
+    expect(src.contains('await cubit.initByOrder(_order.id);'), isTrue);
+    expect(src.contains('if (_isPickup || !_showReturnedCard) {'), isTrue);
+    expect(src.contains('recallRequest'), isFalse);
     final ds = File('lib/features/delivery/presentation/delivery_section.dart').readAsStringSync();
-    expect(ds.contains('if (st is DeliveryReady && !_isTerminalYandexStatus(st.status)) {'), isTrue,
-        reason: 'a new courier only when the last claim is finished, like «Заново вызвать курьера»');
+    expect(ds.contains('final dto = buildCreateClaimRequest('), isTrue,
+        reason: 'one claim builder for the section and the page');
   });
 
   group('card', () {
@@ -95,6 +104,20 @@ void main() {
       await t.tap(find.text('Перевести в самовывоз'));
       await t.tap(find.text('Отменить и вернуть деньги'));
       expect([redeliver, pickup, cancel], [1, 1, 1]);
+    });
+
+    testWidgets('a refusal or no reason never says «Клиент не ответил»', (t) async {
+      await t.pumpWidget(_wrap(ReturnedToStoreCard(
+        info: ReturnedToStore.tryParse({..._block(noContact: false), 'reason': null})!,
+        customerPhone: null,
+        busy: false,
+        onRedeliver: () {},
+        onSwitchToPickup: null,
+        onCancel: null,
+      )));
+      expect(find.text('Клиент не ответил'), findsNothing);
+      expect(find.text('Курьер вернул заказ'), findsOneWidget);
+      expect(find.textContaining('Яндекс не указал причину'), findsOneWidget);
     });
 
     testWidgets('no pickup / cancel when not offered; busy disables', (t) async {
@@ -123,3 +146,7 @@ void main() {
     });
   });
 }
+
+
+// A page-level recall test with the real section off screen needs the whole
+// order page harness; the source checks above pin the wiring instead.

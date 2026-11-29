@@ -202,14 +202,18 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   }
 
   // 29.11 (nr29): «Клиент не ответил» card.
-  final ValueNotifier<int> _recallRequest = ValueNotifier<int>(0);
   bool _switchingPickup = false;
+  bool _recalling = false;
 
   bool get _showReturnedCard =>
       !_isPickup && showReturnedCard(_order.status, _order.returnedToStore);
 
+  /// «Доставить повторно» (nr29). Runs HERE, on the DeliveryCubit, not
+  /// through the delivery section: that section sits far down a ListView and
+  /// is not built while off screen (critic H1). Same gate as its own
+  /// «Заново вызвать курьера»: no claim, or the last claim is finished.
   Future<void> _confirmRedeliver() async {
-    if (_switchingPickup || _actionLoading) return;
+    if (_confirmOpen || _switchingPickup || _recalling || _actionLoading) return;
     _confirmOpen = true;
     final bool? ok;
     try {
@@ -229,11 +233,87 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       _confirmOpen = false;
     }
     if (ok != true || !mounted) return;
-    _recallRequest.value++;
+    setState(() => _recalling = true);
+    final messenger = ScaffoldMessenger.of(context);
+    void say(String m) => messenger.showSnackBar(SnackBar(content: Text(m)));
+    try {
+      // Another iPad may have switched it to pickup or cancelled it meanwhile
+      // (critic M3): decide on a fresh order, not on the one the dialog showed.
+      await _refetchOrderNow();
+      if (!mounted) return;
+      if (_isPickup || !_showReturnedCard) {
+        say('Заказ уже изменили на другом устройстве. Проверьте его статус.');
+        return;
+      }
+      final storeState = context.read<StoreCubit>().state;
+      if (storeState is! StoreSelected) {
+        say('Выберите магазин, потом вызовите курьера');
+        return;
+      }
+      final phone = (_customer?.phone ?? '').trim();
+      if (phone.isEmpty) {
+        say('Нужен телефон клиента');
+        return;
+      }
+      if (!hasClaimCoordinates(storeState.coordinates, _order.shippingLat, _order.shippingLng)) {
+        say('Нет координат для доставки/магазина');
+        return;
+      }
+      final cubit = context.read<DeliveryCubit>();
+      bool ours(DeliveryState st) =>
+          (st is DeliveryReady && st.orderId == _order.id) ||
+          (st is DeliveryNoClaim && st.orderId == _order.id);
+      // Loading / error / idle / another order's state: read this order's
+      // claim first (critic M1, M2), never act on a guess.
+      if (!ours(cubit.state)) {
+        await cubit.initByOrder(_order.id);
+        if (!mounted) return;
+      }
+      final st = cubit.state;
+      if (!ours(st)) {
+        say('Не удалось загрузить доставку. Проверьте соединение и попробуйте ещё раз.');
+        return;
+      }
+      if (st is DeliveryReady && !isTerminalYandexStatus(st.status)) {
+        say('Яндекс ещё не закрыл прошлую доставку (${yandexStatusRu(st.status)}). '
+            'Курьер сдаёт заказ в магазин: попробуйте через пару минут.');
+        return;
+      }
+      final dto = buildCreateClaimRequest(
+        orderId: _order.id,
+        storeId: _order.storeId,
+        totalAmount: _parseMoney(_order.totalAmount),
+        requestId: '${cubit.newRequestId()}',
+        tariffCode: 'yandex_price',
+        items: _order.items
+            .map((it) => CargoItemDto(productId: it.productId, qty: it.qty))
+            .toList(),
+        storeCoordinates: storeState.coordinates,
+        storeAddress: storeState.storeAddress,
+        shippingLat: _order.shippingLat,
+        shippingLng: _order.shippingLng,
+        shippingAddress: cleanDeliveryAddress(_order.deliveryAddress),
+        phone: phone,
+        contactName: (_customer == null || _customer!.fullName == '—') ? null : _customer!.fullName,
+      );
+      await cubit.create(dto);
+      if (!mounted) return;
+      final after = cubit.state;
+      if (after is DeliveryReady && !isTerminalYandexStatus(after.status)) {
+        say('Новый курьер вызван');
+      } else if (after is DeliveryError) {
+        say('Не удалось вызвать курьера: ${after.message}');
+      } else {
+        say('Курьер не вызван. Нажмите «Обновить статус» в блоке Яндекс.Доставки.');
+      }
+    } finally {
+      if (mounted) setState(() => _recalling = false);
+    }
+    await _refetchOrderNow();
   }
 
   Future<void> _switchToPickup() async {
-    if (_switchingPickup || _actionLoading) return;
+    if (_confirmOpen || _switchingPickup || _recalling || _actionLoading) return;
     _confirmOpen = true;
     final bool? ok;
     try {
@@ -258,6 +338,9 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     final messenger = ScaffoldMessenger.of(context);
     try {
       await context.read<OrdersRepository>().switchToPickup(_order.id);
+      // A poll that started before the POST must not bring the delivery view
+      // back for 8 s (critic L2).
+      _lastLocalWriteAt = DateTime.now();
       if (!mounted) return;
       messenger.showSnackBar(const SnackBar(content: Text('Заказ переведён в самовывоз')));
     } on OrdersApiException catch (e) {
@@ -574,6 +657,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     // one thing this work promised not to do. The same race exists there and is
     // pre-existing; it deserves its own change, not a silent ride-along.
     if (_handingOver) return;
+    if (_switchingPickup || _recalling) return; // nr29 card action in flight
     if (_substituteSheetOpen) return; // don't shift _order under an open sheet
     // Same reason for the confirm dialog: it names the order and the action,
     // and `toStatus` was captured from the order as it was when the dialog
@@ -623,6 +707,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           _stockBusy.isNotEmpty ||
           _weightBusy.isNotEmpty ||
           _settleBusy ||
+          _switchingPickup ||
+          _recalling ||
           _substituteSheetOpen ||
           _confirmOpen) {
         return;
@@ -683,6 +769,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           _stockBusy.isNotEmpty ||
           _weightBusy.isNotEmpty ||
           _settleBusy ||
+          _switchingPickup ||
+          _recalling ||
           _substituteSheetOpen ||
           _confirmOpen) {
         return;
@@ -732,7 +820,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     _pollTimer?.cancel();
     _pollTimer = null;
     _reasonCtrl.dispose();
-    _recallRequest.dispose();
     super.dispose();
   }
 
@@ -3499,7 +3586,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
             ReturnedToStoreCard(
               info: _order.returnedToStore!,
               customerPhone: _customer?.phone,
-              busy: _switchingPickup || _actionLoading,
+              busy: _switchingPickup || _recalling || _actionLoading,
               onRedeliver: _deliveryUnavailable ? null : _confirmRedeliver,
               onSwitchToPickup:
                   _order.returnedToStore!.canSwitchToPickup ? _switchToPickup : null,
@@ -3862,7 +3949,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
               items: cargoItems,
               customerPhone: _customer?.phone,
               customerName: (_customer == null) ? null : _customer!.fullName == '—' ? null : _customer!.fullName,
-              recallRequest: _recallRequest,
             ),
           ],
 

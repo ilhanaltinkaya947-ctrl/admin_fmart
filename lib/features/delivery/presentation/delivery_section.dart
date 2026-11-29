@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -57,6 +56,59 @@ const Set<String> _kTerminalYandexStatuses = {
 bool _isTerminalYandexStatus(String code) =>
     _kTerminalYandexStatuses.contains(code.toLowerCase());
 
+/// 29.11 (nr29): the same rules for the «Клиент не ответил» card's
+/// «Доставить повторно», which runs from the order page (this section may be
+/// scrolled off screen and not built).
+bool isTerminalYandexStatus(String code) => _isTerminalYandexStatus(code);
+String yandexStatusRu(String code) => _yandexStatusRu(code);
+
+/// The claim request «Заново вызвать курьера» sends. One builder for this
+/// section and the order page, so the two can never send different addresses.
+CreateClaimRequestDto buildCreateClaimRequest({
+  required int orderId,
+  required int storeId,
+  required double totalAmount,
+  required String requestId,
+  required String tariffCode,
+  required List<CargoItemDto> items,
+  required List<double> storeCoordinates,
+  required String storeAddress,
+  required double shippingLat,
+  required double shippingLng,
+  required String shippingAddress,
+  required String phone,
+  String? contactName,
+}) =>
+    CreateClaimRequestDto(
+      orderId: orderId,
+      storeId: storeId,
+      totalAmount: totalAmount,
+      requestId: requestId,
+      tariffCode: tariffCode,
+      items: items,
+      routePoints: [
+        RoutePointDto(
+          type: 'source',
+          coordinates: storeCoordinates.map((e) => e.toDouble()).toList(),
+          fullAddress: storeAddress,
+        ),
+        RoutePointDto(
+          type: 'destination',
+          // Yandex/backend expects [lon, lat] — keep this order in sync with
+          // delivery-service/app/application/api/schemas/delivery.py.
+          coordinates: [shippingLng, shippingLat],
+          fullAddress: shippingAddress,
+        ),
+      ],
+      userPhone: phone,
+      contactName: (contactName == null || contactName.trim().isEmpty) ? null : contactName.trim(),
+    );
+
+/// Whether the order page may send a re-request with these coordinates (the
+/// same check `_create` makes; Yandex and the backend fail without them).
+bool hasClaimCoordinates(List<double> storeCoordinates, double lat, double lng) =>
+    storeCoordinates.length >= 2 && lat != 0 && lng != 0;
+
 class YandexDeliverySection extends StatefulWidget {
   final int orderId;
   final int storeId;
@@ -76,12 +128,6 @@ class YandexDeliverySection extends StatefulWidget {
 
   final String defaultTariffCode;
 
-  /// 29.11 (nr29): the «Клиент не ответил» card's «Доставить повторно». Each
-  /// increment asks this section for a new courier, exactly as its own
-  /// «Заново вызвать курьера» button does, and only when that button would be
-  /// shown (no claim, or the last claim is finished). Null = no card.
-  final ValueListenable<int>? recallRequest;
-
   const YandexDeliverySection({
     super.key,
     required this.orderId,
@@ -96,7 +142,6 @@ class YandexDeliverySection extends StatefulWidget {
     this.customerPhone,
     this.customerName,
     this.defaultTariffCode = 'yandex_price',
-    this.recallRequest,
   });
 
   @override
@@ -115,86 +160,13 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
 
     // Инициализация: найти claim по orderId (если есть)
     context.read<DeliveryCubit>().initByOrder(widget.orderId);
-    widget.recallRequest?.addListener(_onRecallRequest);
-  }
-
-  @override
-  void didUpdateWidget(covariant YandexDeliverySection old) {
-    super.didUpdateWidget(old);
-    if (old.recallRequest != widget.recallRequest) {
-      old.recallRequest?.removeListener(_onRecallRequest);
-      widget.recallRequest?.addListener(_onRecallRequest);
-    }
-    // The phone arrives after the customer loads; keep a field nobody typed in
-    // in step with it, so «Доставить повторно» does not stop at «Нужен телефон».
-    if (_phone.text.trim().isEmpty && (widget.customerPhone ?? '').isNotEmpty) {
-      _phone.text = widget.customerPhone!;
-    }
-    if (_name.text.trim().isEmpty && (widget.customerName ?? '').isNotEmpty) {
-      _name.text = widget.customerName!;
-    }
-  }
-
-  bool _recalling = false;
-
-  /// The card's «Доставить повторно» (nr29). Same gate as the
-  /// «Заново вызвать курьера» button below: a finished claim or none.
-  Future<void> _onRecallRequest() async {
-    if (!mounted || _recalling) return;
-    final cubit = context.read<DeliveryCubit>();
-    final st = cubit.state;
-    final messenger = ScaffoldMessenger.of(context);
-    void say(String m) => messenger.showSnackBar(SnackBar(content: Text(m)));
-    if (st is DeliveryLoading) return;
-    final ours = (st is DeliveryReady && st.orderId == widget.orderId) ||
-        (st is DeliveryNoClaim && st.orderId == widget.orderId);
-    if (!ours) {
-      say('Загружаем доставку, нажмите ещё раз через пару секунд');
-      return;
-    }
-    if (st is DeliveryReady && !_isTerminalYandexStatus(st.status)) {
-      say('Яндекс ещё не закрыл прошлую доставку (${_yandexStatusRu(st.status)}). '
-          'Нажмите «Обновить статус» ниже и попробуйте снова.');
-      return;
-    }
-    _recalling = true;
-    try {
-      await _create();
-      if (!mounted) return;
-      final after = cubit.state;
-      if (after is DeliveryReady && !_isTerminalYandexStatus(after.status)) {
-        say('Новый курьер вызван');
-      } else if (after is DeliveryError) {
-        say('Не удалось вызвать курьера: ${after.message}');
-      }
-    } finally {
-      _recalling = false;
-    }
   }
 
   @override
   void dispose() {
-    widget.recallRequest?.removeListener(_onRecallRequest);
     _phone.dispose();
     _name.dispose();
     super.dispose();
-  }
-
-  List<RoutePointDto> _routePoints() {
-    return [
-      RoutePointDto(
-        type: 'source',
-        coordinates: widget.storeCoordinates.map((e) => e.toDouble()).toList(),
-        fullAddress: widget.storeAddress,
-      ),
-      RoutePointDto(
-        type: 'destination',
-        // Yandex/backend expects [lon, lat] — keep this order in sync with
-        // delivery-service/app/application/api/schemas/delivery.py.
-        coordinates: [widget.shippingLng, widget.shippingLat],
-        fullAddress: widget.shippingAddress,
-      ),
-    ];
   }
 
   Future<void> _create() async {
@@ -207,7 +179,7 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
     }
 
     // базовая валидация координат (иначе бэк/яндекс упадут)
-    if (widget.storeCoordinates.length < 2 || widget.shippingLat == 0 || widget.shippingLng == 0) {
+    if (!hasClaimCoordinates(widget.storeCoordinates, widget.shippingLat, widget.shippingLng)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Нет координат для доставки/магазина')),
       );
@@ -216,16 +188,20 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
 
     final cubit = context.read<DeliveryCubit>();
 
-    final dto = CreateClaimRequestDto(
+    final dto = buildCreateClaimRequest(
       orderId: widget.orderId,
       storeId: widget.storeId,
       totalAmount: widget.totalAmount,
       requestId: "${cubit.newRequestId()}",
       tariffCode: widget.defaultTariffCode,
       items: widget.items,
-      routePoints: _routePoints(),
-      userPhone: phone,
-      contactName: _name.text.trim().isEmpty ? null : _name.text.trim(),
+      storeCoordinates: widget.storeCoordinates,
+      storeAddress: widget.storeAddress,
+      shippingLat: widget.shippingLat,
+      shippingLng: widget.shippingLng,
+      shippingAddress: widget.shippingAddress,
+      phone: phone,
+      contactName: _name.text,
     );
 
     await cubit.create(dto);
