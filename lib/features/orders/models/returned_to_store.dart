@@ -64,3 +64,17 @@ String returnedAtLabel(DateTime? at, {DateTime? now}) {
   final sameDay = at.year == n.year && at.month == n.month && at.day == n.day;
   return sameDay ? hm : '${two(at.day)}.${two(at.month)} $hm';
 }
+
+/// 1.3.3 (76), UX review G2: «Доставить повторно» while Yandex has not closed
+/// the return yet (return_arrived can last hours, 100573). Tell staff what to
+/// do now instead of «попробуйте через пару минут»: take the bag, refresh,
+/// and that cancel (and the pickup switch, when the server offers it) work
+/// already. [statusRu] is Yandex's status in Russian.
+String returnNotClosedText(String statusRu, {required bool canSwitchToPickup}) {
+  final now = canSwitchToPickup
+      ? '«Отменить и вернуть деньги» и «Перевести в самовывоз» работают уже сейчас.'
+      : '«Отменить и вернуть деньги» работает уже сейчас.';
+  return 'Яндекс ещё не закрыл возврат (статус: $statusRu). '
+      'Заберите пакет у курьера, затем нажмите «Обновить статус» '
+      'в блоке «Яндекс.Доставка» и попробуйте снова. $now';
+}

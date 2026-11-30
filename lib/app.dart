@@ -10,6 +10,8 @@ import 'core/api/api_config.dart';
 import 'core/services/new_order_counter.dart';
 import 'core/services/morning_check_push.dart';
 import 'core/services/staff_push.dart';
+import 'core/services/unreachable_alerts.dart';
+import 'core/widgets/unreachable_bar.dart';
 import 'core/services/new_order_dialog_guard.dart';
 import 'core/services/onesignal_service.dart';
 import 'core/services/order_watcher.dart';
@@ -276,10 +278,18 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   // A bar tap is in flight: a second tap must not open the order twice (critic M5).
   bool _openingFromBar = false;
 
+  // 1.3.3 (76) critic MED-1: one lookup per order at a time, whichever door
+  // (bar, push banner, dialog) asked: two quick taps never open it twice.
+  final Set<int> _openingIds = {};
+
   Future<void> _openOrderById(int orderId, {bool fromBar = false}) async {
     if (fromBar) {
       if (_openingFromBar) return;
       _openingFromBar = true;
+    }
+    if (!_openingIds.add(orderId)) {
+      if (fromBar) _openingFromBar = false;
+      return;
     }
     try {
       final storeId = await _prefsStorage.getSelectedStoreId();
@@ -295,12 +305,15 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           ),
         );
       } else if (fromBar) {
+        // Critic LOW-1: a gone order must not keep the amber bar up forever.
+        unreachableAlerts.dismiss(orderId);
         _barMessage('Заказ №$orderId не найден. Обновите список.');
       }
     } catch (_) {
       // lookup failed — operator can still find it in the list
       if (fromBar) _barMessage('Не удалось открыть заказ №$orderId. Проверьте интернет.');
     } finally {
+      _openingIds.remove(orderId);
       if (fromBar) _openingFromBar = false;
     }
   }
@@ -332,6 +345,21 @@ class _AppState extends State<App> with WidgetsBindingObserver {
       if (isNewOrder) _newOrderCounter.bump();
       final int? orderId = widget.oneSignalService.tryExtractOrderId(data);
       if (orderId == null) return;
+      // 1.3.3 (76) G1, critic MED-1: iOS now shows «Клиент не отвечает» in the
+      // foreground too, so its banner tap lands here while the app is open.
+      // Never a second copy of an order already on screen, and never an
+      // order page over a ringing new-order alarm: keep it in the amber bar.
+      if (isCustomerUnreachablePush(data)) {
+        if (openOrderScreens.contains(orderId)) {
+          unreachableAlerts.dismiss(orderId);
+          return;
+        }
+        if (alarmShowing.value) {
+          unreachableAlerts.add(
+              orderId, quietStaffPushText(data, orderId: orderId));
+          return;
+        }
+      }
       // The operator is opening this order: the poller must not ring for it
       // again on resume.
       if (isNewOrder) newOrderDialogGuard.markShown(orderId);
@@ -361,6 +389,19 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     if (ctx == null || !ctx.mounted) return;
     if (storeId != null) {
       unawaited(ctx.read<OrdersCubit>().refreshQuietly(storeId: storeId));
+    }
+    // G1 (76): «Клиент не отвечает» stays as a bar above every screen until
+    // its order opens (iOS has shown the banner with sound already). Not
+    // when that order is on screen right now: the cashier is looking at it.
+    if (orderId != null && isCustomerUnreachablePush(data)) {
+      final authed = ctx.read<AuthCubit?>()?.state is Authenticated;
+      if (authed && !openOrderScreens.contains(orderId)) {
+        unreachableAlerts.add(
+          orderId,
+          quietStaffPushText(data, title: title, body: body, orderId: orderId),
+        );
+      }
+      return;
     }
     final messenger = ScaffoldMessenger.maybeOf(ctx);
     if (messenger == null) return;
@@ -576,7 +617,17 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               if (openOrderScreens.contains(id)) return; // already on screen
               unawaited(_openOrderById(id, fromBar: true));
             },
-            child: child ?? const SizedBox.shrink(),
+            // 1.3.3 (76) G1: «Клиент не отвечает» under the red bar.
+            child: UnreachableBarFrame(
+              onOpen: (id) {
+                if (openOrderScreens.contains(id)) {
+                  unreachableAlerts.dismiss(id); // already on screen
+                  return;
+                }
+                unawaited(_openOrderById(id, fromBar: true));
+              },
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFEE6F00)),
@@ -611,6 +662,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
                 }
               }
               if (state is Unauthenticated) {
+                unreachableAlerts.clear(); // G1 (76): not the next user's
                 await _stopWatcher();
                 // Wipe user-scoped state so the next admin signing in
                 // on the same device doesn't briefly see the previous

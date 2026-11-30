@@ -17,11 +17,22 @@ bool isNewOrderPush(Map<String, dynamic> data) {
   return kind == null || kind == 'new_order';
 }
 
+/// 1.3.3 (76), UX review G1: «Клиент не отвечает», the courier is turning
+/// back with the order. Sent by order-service nr29 (staff_push.py).
+const String kCustomerUnreachableKind = 'customer_unreachable';
+
+bool isCustomerUnreachablePush(Map<String, dynamic> data) =>
+    staffPushKind(data) == kCustomerUnreachableKind;
+
 /// Whether iOS should present a foreground push itself (banner + sound).
 /// A new order (or a push with no kind) and the morning check: yes, as in
-/// 1.2.7. Anything else: no, the app shows a quiet banner of its own.
+/// 1.2.7. «Клиент не отвечает» (76): yes, a call now still saves the
+/// delivery; notification-service gives it the default sound, not the siren.
+/// Anything else: no, the app shows a quiet banner of its own.
 bool shouldDisplayForegroundPush(Map<String, dynamic> data) =>
-    data['type'] == 'morning_check' || isNewOrderPush(data);
+    data['type'] == 'morning_check' ||
+    isNewOrderPush(data) ||
+    isCustomerUnreachablePush(data);
 
 /// The normalised `data.kind`, or null when the push has none.
 String? staffPushKind(Map<String, dynamic> data) {
@@ -59,6 +70,8 @@ String quietStaffPushText(
       return 'Клиент изменил заказ$n';
     case 'substitution':
       return 'Клиент ответил по замене в заказе$n';
+    case kCustomerUnreachableKind:
+      return 'Клиент не отвечает, заказ$n. Позвоните клиенту';
     default:
       return orderId != null ? 'Обновление по заказу$n' : 'Новое уведомление';
   }

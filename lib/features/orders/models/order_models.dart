@@ -1058,6 +1058,15 @@ class PickupHandoverStep {
   });
 }
 
+/// Legal age for alcohol in Kazakhstan; the customer app gates the same
+/// products as «21+».
+const int kAlcoholLegalAge = 21;
+
+/// 1.3.3 (76), UX review G6: the ID check line in the «Выдать заказ» confirm.
+String alcoholIdCheckText() =>
+    'В заказе алкоголь. Проверьте документ: покупателю есть $kAlcoholLegalAge год? '
+    'Если документа нет или покупателю меньше $kAlcoholLegalAge года, алкоголь не выдавайте.';
+
 /// The one-tap step for a pickup order at [status], or null if there isn't one.
 ///
 /// Returns null for delivery orders by design: this button is pickup-only. The
@@ -1102,15 +1111,22 @@ PickupHandoverStep? pickupHandoverStep(
     // The transition table already permits partially-refunded -> completed.
     case 'ready-for-delivery':
     case 'partially-refunded':
+      // 1.3.3 (76), UX review G6: an alcohol order is handed over only after
+      // the ID check. Text only: the server has no age field to verify.
+      final alcohol = o.hasAlcohol;
       return PickupHandoverStep(
         toStatus: 'completed',
         label: 'Выдать заказ',
-        hint: 'Сверьте имя и последние 4 цифры телефона выше.',
+        hint: alcohol
+            ? 'Алкоголь: проверьте документ, покупателю должен быть '
+                '$kAlcoholLegalAge год. Сверьте имя и последние 4 цифры телефона выше.'
+            : 'Сверьте имя и последние 4 цифры телефона выше.',
         // Confirmed: terminal, and it pushes «Заказ выдан» to the customer.
         confirmTitle: 'Выдать заказ №${o.id}?',
-        confirmBody: 'Покупатель получит уведомление, что заказ выдан. '
+        confirmBody: '${alcohol ? '${alcoholIdCheckText()}\n\n' : ''}'
+            'Покупатель получит уведомление, что заказ выдан. '
             'Отменить это действие нельзя.',
-        confirmAction: 'Выдать',
+        confirmAction: alcohol ? 'Документ проверен, выдать' : 'Выдать',
         successText: 'Заказ №${o.id} выдан',
       );
     default:

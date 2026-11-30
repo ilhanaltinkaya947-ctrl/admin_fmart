@@ -58,6 +58,17 @@ const Set<String> _kTerminalYandexStatuses = {
 bool _isTerminalYandexStatus(String code) =>
     _kTerminalYandexStatuses.contains(code.toLowerCase());
 
+/// 1.3.3 (76), UX review G10: «Принять» only where a manual accept can still
+/// do something. delivery-service accepts every claim itself as soon as Yandex
+/// puts it in ready_for_approval (inline after create + the poller sweep,
+/// domain/claim_accept.py), and Yandex answers claims/accept in any other
+/// status with 409. On a claim already on its way the button only produced
+/// «Не удалось принять заявку». It stays for ready_for_approval: the server's
+/// accept can miss there (10 min offer, a slow sweep), and the button is the
+/// fallback.
+bool claimNeedsManualAccept(String code) =>
+    code.toLowerCase().trim() == 'ready_for_approval';
+
 /// 29.11 (nr29): the same rules for the «Клиент не ответил» card's
 /// «Доставить повторно», which runs from the order page (this section may be
 /// scrolled off screen and not built).
@@ -335,7 +346,7 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
                             : () => context.read<DeliveryCubit>().refresh(st.claimId, widget.orderId),
                         child: const Text('Обновить статус'),
                       ),
-                      if (!_isTerminalYandexStatus(st.status))
+                      if (claimNeedsManualAccept(st.status))
                         ElevatedButton(
                           onPressed: loading
                               ? null

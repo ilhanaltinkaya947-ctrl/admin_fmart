@@ -95,7 +95,7 @@ class _LoginPageState extends State<LoginPage> {
         return 'Нет связи с сервером. Проверьте интернет.';
       }
     }
-    return 'Не удалось войти. Проверь телефон и пароль.';
+    return 'Не удалось войти. Проверьте телефон и пароль.';
   }
 
   @override

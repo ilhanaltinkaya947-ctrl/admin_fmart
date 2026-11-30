@@ -34,6 +34,7 @@ import '../models/cancel_reasons.dart';
 import 'widgets/order_flag_chip.dart';
 import '../../../core/services/order_watcher.dart' show unacceptedOrders;
 import '../../../core/services/order_watcher.dart' show openOrderScreens;
+import '../../../core/services/unreachable_alerts.dart' show unreachableAlerts;
 import '../../delivery/state/delivery_cubit.dart';
 
 class OrderDetailsPage extends StatefulWidget {
@@ -274,8 +275,14 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         return;
       }
       if (st is DeliveryReady && !isTerminalYandexStatus(st.status)) {
-        say('Яндекс ещё не закрыл прошлую доставку (${yandexStatusRu(st.status)}). '
-            'Курьер сдаёт заказ в магазин: попробуйте через пару минут.');
+        // G2 (76): what to do now, long enough to read (10 s).
+        messenger.showSnackBar(SnackBar(
+          duration: const Duration(seconds: 10),
+          content: Text(returnNotClosedText(
+            yandexStatusRu(st.status),
+            canSwitchToPickup: _order.returnedToStore?.canSwitchToPickup == true,
+          )),
+        ));
         return;
       }
       final dto = buildCreateClaimRequest(
@@ -571,6 +578,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   void initState() {
     super.initState();
     openOrderScreens.add(widget.order.id); // UX review L8
+    unreachableAlerts.dismiss(widget.order.id); // G1 (76): opened = seen
     _order = widget.order;
     // Start with nothing selected — the order's CURRENT status is never a
     // valid transition target (the backend rejects self-loops), so the
@@ -911,7 +919,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     if (_saving || _handingOver) return;
     final status = (_selectedStatus ?? '').trim();
     if (status.isEmpty) {
-      setState(() => _error = 'Выбери статус');
+      setState(() => _error = 'Выберите статус');
       return;
     }
     // 07.11 (HIGH-1): the dropdown offers only allowed moves, but the order
