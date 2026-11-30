@@ -169,10 +169,10 @@ void main() {
   });
 
   test('which refresh answers are definite', () {
-    for (final c in [400, 401, 403, 404, 422]) {
+    for (final c in [400, 401, 403, 422]) {
       expect(refreshErrorIsDefinite(c), isTrue, reason: '$c');
     }
-    for (final c in [null, 408, 429, 500, 502, 503, 504]) {
+    for (final c in [null, 404, 407, 408, 429, 500, 502, 503, 504]) {
       expect(refreshErrorIsDefinite(c), isFalse, reason: '$c');
     }
   });
@@ -223,6 +223,28 @@ void main() {
       expect(tokens.clears, 1);
       expect(waits.last, const Duration(seconds: 30));
       await c.close();
+    });
+
+    test('a 404 or an unreadable answer: login screen, tokens kept, no endless spinner', () async {
+      for (final err in <Object>[
+        DioException(
+            requestOptions: RequestOptions(path: '/gw/auth/me'),
+            type: DioExceptionType.badResponse,
+            response: Response(requestOptions: RequestOptions(path: '/gw/auth/me'), statusCode: 404)),
+        const FormatException('schema'),
+      ]) {
+        final tokens = MemTokens();
+        var waits = 0;
+        final c = AuthCubit(
+            tokenStorage: tokens,
+            authRepository: _Repo(tokens, () => throw err),
+            wait: (d) async => waits++);
+        await c.bootstrap();
+        expect(c.state, isA<Unauthenticated>(), reason: '$err');
+        expect(waits, 0);
+        expect(tokens.clears, 0);
+        await c.close();
+      }
     });
 
     test('logged out meanwhile: the retry stops', () async {

@@ -177,13 +177,9 @@ enum RefreshOutcome {
   unavailable,
 }
 
-/// 1.3.4 (77): only a 4xx answer from the refresh endpoint means the refresh
-/// token is no good (401/403 invalid or revoked, 400/422 malformed). 408 and
-/// 429 are "try later"; no status at all (timeout, no network) and 5xx mean
-/// the server never judged the token.
+/// 1.3.4 (77): only auth-service's own refusal means the refresh token is no
+/// good: 401/403 (invalid, revoked), 400/422 (malformed). Anything else
+/// (408, 429, 407 from a proxy, a portal's 404, no status at all, 5xx) means
+/// the token was never judged.
 bool refreshErrorIsDefinite(int? statusCode) =>
-    statusCode != null &&
-    statusCode >= 400 &&
-    statusCode < 500 &&
-    statusCode != 408 &&
-    statusCode != 429;
+    statusCode == 400 || statusCode == 401 || statusCode == 403 || statusCode == 422;

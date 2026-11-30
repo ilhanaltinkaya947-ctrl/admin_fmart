@@ -58,6 +58,13 @@ class AuthCubit extends Cubit<AuthState> {
           if (!isClosed) emit(Unauthenticated());
           return;
         }
+        // Round 3 MED: only "no verdict" retries. Any other answer (a 404 /
+        // 422 for a removed account, a body the app cannot read) goes to the
+        // login screen as before 77, tokens kept, so someone can sign in.
+        if (!isTransientAuthError(e)) {
+          if (!isClosed) emit(Unauthenticated());
+          return;
+        }
       }
       await wait(delay);
       // Logged out meanwhile (or tokens wiped elsewhere): stop.
@@ -162,4 +169,13 @@ class AuthCubit extends Cubit<AuthState> {
     }
     return false;
   }
+}
+
+/// 1.3.4 (77): a /me failure that says nothing about the session: no answer
+/// (timeout, no network), a 5xx, 408 or 429.
+bool isTransientAuthError(Object e) {
+  if (e is! DioException) return false;
+  final code = e.response?.statusCode;
+  if (code == null) return e.type != DioExceptionType.cancel;
+  return code >= 500 || code == 408 || code == 429;
 }
