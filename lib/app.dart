@@ -703,6 +703,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               if (state is Unauthenticated) {
                 unreachableAlerts.clear(); // G1 (76): not the next user's
                 connectionHealth.reset(); // 77 G11
+                sessionExpiredNotice.value = false; // 77: the next login starts clean
                 await _stopWatcher();
                 // Wipe user-scoped state so the next admin signing in
                 // on the same device doesn't briefly see the previous

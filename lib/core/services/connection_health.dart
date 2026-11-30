@@ -73,6 +73,13 @@ class ConnectionHealth extends ValueNotifier<ConnectionHealthState> {
 
 final ConnectionHealth connectionHealth = ConnectionHealth();
 
+/// 1.3.4 (77): auth-service refused the refresh right after one whose answer
+/// was lost. The app keeps working on the current access token and shows
+/// «Сессия истекла, войдите снова» until a normal call is refused.
+final ValueNotifier<bool> sessionExpiredNotice = ValueNotifier(false);
+
+const String kSessionExpiredText = 'Сессия истекла, войдите снова.';
+
 /// Whether a failed request means "no link to the server" (not a refusal).
 bool isNoLinkError(DioException e) {
   switch (e.type) {

@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../services/connection_health.dart';
 import '../storage/token_storage.dart';
 
@@ -15,12 +15,34 @@ class ApiClient {
   /// unless a test passes its own).
   final ConnectionHealth health;
 
+  /// 77: waits between automatic refresh retries after a refresh with no
+  /// verdict. The first comes fast; then every [refreshRetryEvery], so a
+  /// link that comes back is used within that time. auth-service rotates the
+  /// refresh token and accepts a replay of the old one only for 60 s
+  /// (REFRESH_REUSE_GRACE_SECONDS): a refresh whose answer was lost must be
+  /// retried well inside that window.
+  final Duration refreshRetryFirst;
+  final Duration refreshRetryEvery;
+
+  /// 77: a refresh refused right after one with no verdict is probably our own
+  /// lost rotation, not a dead session: within this window the app warns and
+  /// keeps going until a normal call is refused.
+  final Duration lostRotationWindow;
+
+  /// «Сессия истекла, войдите снова» (the bar); app-wide unless a test passes one.
+  final ValueNotifier<bool> sessionExpiring;
+
   ApiClient({
     required String baseUrl,
     required this.tokenStorage,
     required this.onUnauthorized,
     ConnectionHealth? health,
+    ValueNotifier<bool>? sessionExpiring,
+    this.refreshRetryFirst = const Duration(seconds: 3),
+    this.refreshRetryEvery = const Duration(seconds: 5),
+    this.lostRotationWindow = const Duration(minutes: 15),
   }) : health = health ?? connectionHealth,
+       sessionExpiring = sessionExpiring ?? sessionExpiredNotice,
        dio = Dio(BaseOptions(
     baseUrl: baseUrl,
     connectTimeout: const Duration(seconds: 20),
@@ -82,7 +104,8 @@ class ApiClient {
           onUnauthorized();
           return handler.next(e);
         }
-        if (outcome == RefreshOutcome.unavailable) {
+        if (outcome == RefreshOutcome.unavailable ||
+            outcome == RefreshOutcome.rejectedAfterLoss) {
           return handler.next(DioException(
             requestOptions: e.requestOptions,
             type: DioExceptionType.connectionError,
@@ -107,16 +130,25 @@ class ApiClient {
     ));
   }
 
-  /// After a refresh that could not reach a verdict: no new attempt before
-  /// this moment (5 s, doubling, at most 60 s), so a dead link is not hammered.
-  DateTime _refreshRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
-  int _refreshUnavailableStreak = 0;
   Completer<RefreshOutcome>? _refreshDone;
+  Timer? _refreshRetryTimer;
+  /// While set, a 401 does not start another refresh: the retry timer owns it.
+  bool _refreshRetryPending = false;
+  /// When the last refresh ended with no verdict (its answer may be lost).
+  DateTime? _lastNoVerdictAt;
+  /// The refresh token auth-service refused right after a lost answer. While
+  /// it is still the stored one, the next refused NORMAL call logs out.
+  String? _doomedRefresh;
 
   Future<RefreshOutcome> _refresh() async {
     // If a refresh is already in progress, wait for its result.
     if (_refreshDone != null) return _refreshDone!.future;
-    if (DateTime.now().isBefore(_refreshRetryAt)) return RefreshOutcome.unavailable;
+    final stored = await tokenStorage.getRefreshToken();
+    if (_doomedRefresh != null && stored == _doomedRefresh) {
+      // Warned already; a normal call was refused: now log out for real.
+      return RefreshOutcome.rejected;
+    }
+    if (_refreshRetryPending) return RefreshOutcome.unavailable;
     final done = _refreshDone = Completer<RefreshOutcome>();
     RefreshOutcome out;
     try {
@@ -125,17 +157,51 @@ class ApiClient {
       out = RefreshOutcome.unavailable;
     }
     if (out == RefreshOutcome.unavailable) {
-      _refreshUnavailableStreak++;
-      final secs = min(5 * (1 << min(_refreshUnavailableStreak - 1, 4)), 60);
-      _refreshRetryAt = DateTime.now().add(Duration(seconds: secs));
+      _lastNoVerdictAt = DateTime.now();
+      _scheduleRefreshRetry(first: !_refreshRetryPendingEver);
     } else {
-      _refreshUnavailableStreak = 0;
-      _refreshRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
+      _cancelRefreshRetry();
+      if (out == RefreshOutcome.refreshed) {
+        _lastNoVerdictAt = null;
+        _doomedRefresh = null;
+        if (sessionExpiring.value) sessionExpiring.value = false;
+      }
     }
     done.complete(out);
     _refreshDone = null;
     return out;
   }
+
+  // The first retry after a no-verdict comes at [refreshRetryFirst].
+  bool _refreshRetryPendingEver = false;
+
+  void _scheduleRefreshRetry({required bool first}) {
+    _refreshRetryTimer?.cancel();
+    _refreshRetryPending = true;
+    _refreshRetryPendingEver = true;
+    _refreshRetryTimer = Timer(first ? refreshRetryFirst : refreshRetryEvery, () async {
+      _refreshRetryPending = false;
+      // Logged out meanwhile: nothing to retry, and nobody to log out again.
+      final t = await tokenStorage.getRefreshToken();
+      if (t == null || t.isEmpty) {
+        _cancelRefreshRetry();
+        return;
+      }
+      final out = await _refresh();
+      // A retry nobody is waiting on: a definite refusal ends the session here.
+      if (out == RefreshOutcome.rejected) onUnauthorized();
+    });
+  }
+
+  void _cancelRefreshRetry() {
+    _refreshRetryTimer?.cancel();
+    _refreshRetryTimer = null;
+    _refreshRetryPending = false;
+    _refreshRetryPendingEver = false;
+  }
+
+  /// Tests: stop the retry timer.
+  void dispose() => _cancelRefreshRetry();
 
   Future<RefreshOutcome> _refreshOnce() async {
     final refresh = await tokenStorage.getRefreshToken();
@@ -150,6 +216,16 @@ class ApiClient {
       });
     } on DioException catch (e) {
       if (refreshErrorIsDefinite(e.response?.statusCode)) {
+        final lost = _lastNoVerdictAt;
+        if (lost != null && DateTime.now().difference(lost) < lostRotationWindow) {
+          // Probably our own rotation whose answer never arrived (weak Wi-Fi,
+          // past the 60 s replay grace). Keep the tokens, warn, and let the
+          // siren and polling run on the current access token until a normal
+          // call is refused (then _refresh answers `rejected`).
+          _doomedRefresh = refresh;
+          sessionExpiring.value = true;
+          return RefreshOutcome.rejectedAfterLoss;
+        }
         await tokenStorage.clear();
         return RefreshOutcome.rejected;
       }
@@ -175,6 +251,9 @@ enum RefreshOutcome {
   rejected,
   /// No verdict (timeout, network, 5xx, captive portal): keep the session.
   unavailable,
+  /// Refused right after a no-verdict refresh: warn, keep going until a
+  /// normal call is refused.
+  rejectedAfterLoss,
 }
 
 /// 1.3.4 (77): only auth-service's own refusal means the refresh token is no

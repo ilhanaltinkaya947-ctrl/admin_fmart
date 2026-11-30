@@ -16,8 +16,11 @@ class TokenStorage {
     required String refresh,
     bool rememberMe = true,
   }) async {
-    await _s.write(key: _kAccess, value: access);
+    // 77: the rotated refresh token first. auth-service has already revoked
+    // the old one; if the app dies between the writes, the new refresh token
+    // must be the one on disk (a stale access token only costs one refresh).
     await _s.write(key: _kRefresh, value: refresh);
+    await _s.write(key: _kAccess, value: access);
     await _s.write(key: _kRemember, value: rememberMe ? '1' : '0');
   }
 

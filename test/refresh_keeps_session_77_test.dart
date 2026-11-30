@@ -11,7 +11,9 @@ import 'package:admin_fmart/core/storage/token_storage.dart';
 import 'package:admin_fmart/features/auth/data/auth_repository.dart';
 import 'package:admin_fmart/features/auth/models/current_user.dart';
 import 'package:admin_fmart/features/auth/state/auth_cubit.dart';
+import 'package:admin_fmart/core/widgets/offline_bar.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class MemTokens extends TokenStorage {
@@ -101,12 +103,16 @@ class Harness {
       tokenStorage: tokens,
       onUnauthorized: () => logouts++,
       health: health,
+      sessionExpiring: expiring,
+      refreshRetryFirst: const Duration(milliseconds: 30),
+      refreshRetryEvery: const Duration(milliseconds: 60),
     );
     adapter = FakeAdapter(mode);
     api.dio.httpClientAdapter = adapter;
   }
   final MemTokens tokens;
   final ConnectionHealth health;
+  final ValueNotifier<bool> expiring = ValueNotifier(false);
   late final ApiClient api;
   late final FakeAdapter adapter;
   int logouts = 0;
@@ -122,8 +128,80 @@ class Harness {
 }
 
 void main() {
+  final made = <Harness>[];
+  Harness mk(RefreshMode m) => Harness(m)..let(made.add);
+  tearDown(() {
+    for (final h in made) {
+      h.api.dispose();
+    }
+    made.clear();
+  });
+
+  group('auth-service rotates refresh tokens (60 s replay grace)', () {
+    test('lost answer: retried within seconds by itself, session goes on', () async {
+      final h = mk(RefreshMode.timeout);
+      await h.call();
+      h.adapter.mode = RefreshMode.ok; // link back
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(h.adapter.refreshCalls, 2, reason: 'first retry at refreshRetryFirst, no 401 needed');
+      expect(h.tokens.access, 'new-access');
+      expect(await h.call(), 200);
+      expect(h.logouts, 0);
+    });
+
+    test('dead link: keeps retrying every few seconds, never logs out', () async {
+      final h = mk(RefreshMode.network);
+      await h.call();
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(h.adapter.refreshCalls, greaterThanOrEqualTo(3));
+      expect(h.logouts, 0);
+      expect(h.tokens.clears, 0);
+    });
+
+    test('refused right after a lost answer: warn, keep going, log out on the next refused normal call', () async {
+      final h = mk(RefreshMode.timeout);
+      await h.call();
+      h.adapter.mode = RefreshMode.s401; // grace passed on the server
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(h.expiring.value, isTrue);
+      expect(h.logouts, 0);
+      expect(h.tokens.clears, 0);
+      // The next normal call is refused (401 with the current access token).
+      final r = await h.call();
+      expect((r as DioException).response?.statusCode, 401);
+      expect(h.logouts, 1);
+    });
+
+    test('a refusal with no lost answer before it logs out at once', () async {
+      final h = mk(RefreshMode.s401);
+      await h.call();
+      expect(h.expiring.value, isFalse);
+      expect(h.logouts, 1);
+    });
+
+    test('the rotated refresh token is written first', () {
+      final src = File('lib/core/storage/token_storage.dart').readAsStringSync();
+      expect(src.indexOf('await _s.write(key: _kRefresh, value: refresh);'),
+          lessThan(src.indexOf('await _s.write(key: _kAccess, value: access);')));
+    });
+
+    testWidgets('«Сессия истекла» bar', (t) async {
+      final n = ValueNotifier(false);
+      await t.pumpWidget(MaterialApp(
+        builder: (c, child) => OfflineBarFrame(
+            health: ConnectionHealth(), sessionExpiring: n, child: child!),
+        home: const Scaffold(body: Text('screen')),
+      ));
+      expect(find.byKey(const ValueKey('session-expired-bar')), findsNothing);
+      n.value = true;
+      await t.pump();
+      expect(find.text('Сессия истекла, войдите снова.'), findsOneWidget);
+      expect(File('lib/app.dart').readAsStringSync(), contains('sessionExpiredNotice.value = false;'));
+    });
+  });
+
   test('refresh works: the call is retried with the new token', () async {
-    final h = Harness(RefreshMode.ok);
+    final h = mk(RefreshMode.ok);
     expect(await h.call(), 200);
     expect(h.tokens.access, 'new-access');
     expect(h.logouts, 0);
@@ -138,7 +216,7 @@ void main() {
     RefreshMode.portal,
   ]) {
     test('refresh with no verdict ($mode): session kept, call fails as no link, not as 401', () async {
-      final h = Harness(mode);
+      final h = mk(mode);
       final r = await h.call();
       expect(r, isA<DioException>());
       final e = r as DioException;
@@ -152,7 +230,7 @@ void main() {
 
   for (final mode in [RefreshMode.s401, RefreshMode.s400]) {
     test('auth-service rejects the refresh token ($mode): log out', () async {
-      final h = Harness(mode);
+      final h = mk(mode);
       final r = await h.call();
       expect((r as DioException).response?.statusCode, 401);
       expect(h.logouts, 1);
@@ -161,7 +239,7 @@ void main() {
   }
 
   test('no verdict: backoff, then the next 401 refreshes and the session goes on', () async {
-    final h = Harness(RefreshMode.timeout);
+    final h = mk(RefreshMode.timeout);
     await h.call();
     await h.call(); // within the backoff: no second refresh attempt
     expect(h.adapter.refreshCalls, 1);
@@ -281,4 +359,8 @@ class _Repo extends AuthRepository {
   final CurrentUser Function() onMe;
   @override
   Future<CurrentUser> me() async => onMe();
+}
+
+extension _Let<T> on T {
+  void let(void Function(T) f) => f(this);
 }
