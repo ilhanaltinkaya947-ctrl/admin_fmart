@@ -143,15 +143,19 @@ class ApiClient {
   Future<RefreshOutcome> _refresh() async {
     // If a refresh is already in progress, wait for its result.
     if (_refreshDone != null) return _refreshDone!.future;
-    final stored = await tokenStorage.getRefreshToken();
-    if (_doomedRefresh != null && stored == _doomedRefresh) {
-      // Warned already; a normal call was refused: now log out for real.
-      return RefreshOutcome.rejected;
-    }
     if (_refreshRetryPending) return RefreshOutcome.unavailable;
+    // Claimed synchronously, before any await: two 401s arriving together
+    // must share ONE refresh (a second one would rotate the token twice).
     final done = _refreshDone = Completer<RefreshOutcome>();
     RefreshOutcome out;
     try {
+      final stored = await tokenStorage.getRefreshToken();
+      if (_doomedRefresh != null && stored == _doomedRefresh) {
+        // Warned already; a normal call was refused: now log out for real.
+        done.complete(RefreshOutcome.rejected);
+        _refreshDone = null;
+        return RefreshOutcome.rejected;
+      }
       out = await _refreshOnce();
     } catch (_) {
       out = RefreshOutcome.unavailable;

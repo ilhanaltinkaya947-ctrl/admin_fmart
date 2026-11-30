@@ -179,6 +179,13 @@ void main() {
       expect(h.logouts, 1);
     });
 
+    test('two 401s at once share one refresh (one rotation)', () async {
+      final h = mk(RefreshMode.ok);
+      final rs = await Future.wait([h.call(), h.call(), h.call()]);
+      expect(rs, [200, 200, 200]);
+      expect(h.adapter.refreshCalls, 1);
+    });
+
     test('the rotated refresh token is written first', () {
       final src = File('lib/core/storage/token_storage.dart').readAsStringSync();
       expect(src.indexOf('await _s.write(key: _kRefresh, value: refresh);'),
