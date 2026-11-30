@@ -35,7 +35,7 @@ class OfflineBarFrame extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      offlineBarText(st.lastOkAt),
+                      offlineBarText(st.lastOkAt, serverDown: st.serverDown),
                       style: const TextStyle(
                           color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
                     ),

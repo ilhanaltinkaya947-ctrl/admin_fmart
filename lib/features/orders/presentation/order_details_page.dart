@@ -206,6 +206,25 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
 
   // 1.3.4 (77) G8: a poll saw the order cancelled while it was being picked.
   bool _canceledWhilePicking = false;
+  // Critic LOW-1: this iPad started a cancel or a refund in the last 2 min; a
+  // terminal status seen then is its own, never «отменён у вас за спиной».
+  DateTime? _ownTerminalAt;
+
+  /// One G8 rule for every path that applies a fresh order (critic MED-1:
+  /// a quiet refetch that lands the cancel first would hide it from the poll).
+  bool _g8(Order fresh) =>
+      (_ownTerminalAt == null ||
+          DateTime.now().difference(_ownTerminalAt!) > const Duration(minutes: 2)) &&
+      fresh.status != _order.status &&
+      canceledWhilePicking(_order.status, fresh.status);
+
+  void _applyG8(bool canceledNow, Order fresh) {
+    if (canceledNow) _canceledWhilePicking = true;
+    if (fresh.status != _order.status &&
+        !kCanceledStatuses.contains(fresh.status.trim().toLowerCase())) {
+      _canceledWhilePicking = false;
+    }
+  }
 
   // 29.11 (nr29): «Клиент не ответил» card.
   bool _switchingPickup = false;
@@ -489,11 +508,14 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       final fresh = await repo.getOrderById(
           storeId: _order.storeId, orderId: _order.id);
       if (fresh != null && mounted) {
+        final canceledNow = _g8(fresh);
         setState(() {
+          _applyG8(canceledNow, fresh);
           _dropStalePreviews(fresh);
           _order = fresh;
         });
         noteReturnedOrder(fresh); // 77: list cue in step
+        if (canceledNow) HapticFeedback.heavyImpact();
       }
     } catch (_) {/* the 8s poll will catch up */}
   }
@@ -733,12 +755,9 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
 
       final statusChanged = fresh.status != _order.status;
       // 77 G8: changed here = changed elsewhere (see canceled_while_picking.dart).
-      final canceledNow = statusChanged && canceledWhilePicking(_order.status, fresh.status);
+      final canceledNow = _g8(fresh);
       setState(() {
-        if (canceledNow) _canceledWhilePicking = true;
-        if (statusChanged && !kCanceledStatuses.contains(fresh.status.trim().toLowerCase())) {
-          _canceledWhilePicking = false;
-        }
+        _applyG8(canceledNow, fresh);
         _dropStalePreviews(fresh);
         _order = fresh;
         _refundStateSeen |= fresh.refundStateSupported;
@@ -800,7 +819,9 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           _confirmOpen) {
         return;
       }
+      final canceledNow = _g8(fresh);
       setState(() {
+        _applyG8(canceledNow, fresh);
         _dropStalePreviews(fresh);
         _order = fresh;
         _refundStateSeen |= fresh.refundStateSupported;
@@ -811,6 +832,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         }
       });
       noteReturnedOrder(fresh); // 77: list cue in step
+      if (canceledNow) HapticFeedback.heavyImpact();
     } catch (_) {
       // Keep what is on screen.
     }
@@ -1633,6 +1655,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     HapticFeedback.mediumImpact();
     final refundKey = 'cancel:${_order.id}';
     _noteRefundBaseline(refundKey);
+    _ownTerminalAt = DateTime.now(); // 77 critic LOW-1
     setState(() {
       _actionLoading = true;
       _error = null;
@@ -3444,6 +3467,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   }) async {
     HapticFeedback.mediumImpact();
     _noteRefundBaseline(idempotencyKey);
+    _ownTerminalAt = DateTime.now(); // 77 critic LOW-1
     setState(() {
       _actionLoading = true;
       _error = null;

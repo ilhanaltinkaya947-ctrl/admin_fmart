@@ -553,6 +553,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     // is selected yet, _startWatcherIfPossible early-returns.
     if (state == AppLifecycleState.resumed) {
       debugPrint('[lifecycle] resumed — restarting OrderWatcher');
+      connectionHealth.forgetFailures(); // 77 critic LOW-3
       _startWatcherIfPossible();
       // Re-assert the OneSignal binding on resume. bootstrap() re-binds on a
       // COLD start only; a manager who enables notifications while the app is

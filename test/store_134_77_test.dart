@@ -300,6 +300,29 @@ void main() {
       expect(target.value, isEmpty, reason: 'a failed pass does not start the 60 s gap');
     });
 
+    test('critic MED-2: opened here = no server re-add for 15 min; a push still shows', () async {
+      var t = DateTime(2026, 11, 30, 10);
+      final q = UnreachableAlerts(clock: () => t);
+      final s2 = ReturnedOrdersSync(repo: repo, alerts: q, target: target, openScreens: open, clock: () => now);
+      repo.list = [orderJson(1, 'ready-for-delivery')];
+      repo.details = {1: orderJson(1, 'ready-for-delivery', returned: returnedBlock())};
+      await s2.sync(storeId: 3);
+      expect(q.value.single.orderId, 1);
+      q.dismiss(1); // the order screen opened
+      t = t.add(const Duration(minutes: 5));
+      now = now.add(const Duration(minutes: 5));
+      await s2.sync(storeId: 3);
+      expect(q.value, isEmpty);
+      expect(target.value, {1: true}, reason: 'the list cue stays');
+      q.add(1, 'Заказ ждёт решения'); // reminder push
+      expect(q.value.single.text, 'Заказ ждёт решения');
+      q.dismiss(1);
+      t = t.add(const Duration(minutes: 16));
+      now = now.add(const Duration(minutes: 16));
+      await s2.sync(storeId: 3);
+      expect(q.value.single.fromServer, isTrue);
+    });
+
     test('at most once a minute unless forced', () async {
       repo.list = [];
       await sync.sync(storeId: 3);
@@ -375,9 +398,11 @@ void main() {
           'Заказ №100600 отменён. Не собирайте его, верните товары на полку.');
     });
 
-    test('wired into the poll only (own cancel sets the status first)', () {
+    test('every path that applies a fresh order checks it (critic MED-1); own cancel/refund never (LOW-1)', () {
       final page = File('lib/features/orders/presentation/order_details_page.dart').readAsStringSync();
-      expect(page, contains('final canceledNow = statusChanged && canceledWhilePicking(_order.status, fresh.status);'));
+      expect('final canceledNow = _g8(fresh);'.allMatches(page).length, 3);
+      expect('_applyG8(canceledNow, fresh);'.allMatches(page).length, 3);
+      expect('_ownTerminalAt = DateTime.now(); // 77 critic LOW-1'.allMatches(page).length, 2);
       expect(page, contains('_CanceledWhilePickingBanner(orderId: _order.id)'));
     });
   });
@@ -401,6 +426,22 @@ void main() {
       expect(h.value.offline, isFalse, reason: 'the count starts again');
       h.reset();
       expect(offlineBarText(null), 'Нет связи с сервером. Проверьте интернет.');
+    });
+
+    test('critic LOW-3/LOW-4: unlock forgets old failures; a 5xx says the server, not the router', () {
+      final h = ConnectionHealth();
+      final t0 = DateTime(2026, 11, 30, 9, 59);
+      h.ok(t0);
+      h.failed(t0.add(const Duration(seconds: 5)));
+      h.forgetFailures(); // resume
+      h.failed(t0.add(const Duration(minutes: 30)));
+      expect(h.value.offline, isFalse);
+      h.failed(t0.add(const Duration(minutes: 31)), true);
+      expect(h.value.offline, isTrue);
+      expect(h.value.serverDown, isTrue);
+      expect(offlineBarText(h.value.lastOkAt, serverDown: true),
+          'Сервер не отвечает. Данные на 09:59. Подождите пару минут.');
+      expect(File('lib/app.dart').readAsStringSync(), contains('connectionHealth.forgetFailures();'));
     });
 
     test('what counts as no link', () {

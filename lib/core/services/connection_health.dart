@@ -14,9 +14,12 @@ import 'package:flutter/foundation.dart';
 /// or the burst of parallel calls a screen fires at once, never shows the bar.
 class ConnectionHealthState {
   final bool offline;
+  /// Critic LOW-4: the gateway answered 502/503/504, so the store's internet
+  /// works and the server is the problem: do not send staff to the router.
+  final bool serverDown;
   /// The last moment the server answered; null = not yet in this session.
   final DateTime? lastOkAt;
-  const ConnectionHealthState({required this.offline, this.lastOkAt});
+  const ConnectionHealthState({required this.offline, this.lastOkAt, this.serverDown = false});
 }
 
 class ConnectionHealth extends ValueNotifier<ConnectionHealthState> {
@@ -39,14 +42,22 @@ class ConnectionHealth extends ValueNotifier<ConnectionHealthState> {
     }
   }
 
-  void failed([DateTime? now]) {
+  void failed([DateTime? now, bool serverDown = false]) {
     final t = now ?? DateTime.now();
     _fails++;
     _firstFailAt ??= t;
     final off = _fails >= 2 && t.difference(_firstFailAt!) >= minSpan;
-    if (off && !value.offline) {
-      value = ConnectionHealthState(offline: true, lastOkAt: _lastOkAt);
+    if (off && (!value.offline || value.serverDown != serverDown)) {
+      value = ConnectionHealthState(offline: true, lastOkAt: _lastOkAt, serverDown: serverDown);
     }
+  }
+
+  /// Critic LOW-3: the app came back from the lock screen. A failure from
+  /// before the lock must not pair with the request that dies on unlock and
+  /// flash the bar; the time of the last good answer stays.
+  void forgetFailures() {
+    _fails = 0;
+    _firstFailAt = null;
   }
 
   /// Logout: the next user starts clean.
@@ -84,9 +95,11 @@ bool isNoLinkError(DioException e) {
 }
 
 /// «Нет связи с сервером. Данные на 14:32. Проверьте интернет.»
-String offlineBarText(DateTime? lastOkAt) {
-  if (lastOkAt == null) return 'Нет связи с сервером. Проверьте интернет.';
+String offlineBarText(DateTime? lastOkAt, {bool serverDown = false}) {
+  final head = serverDown ? 'Сервер не отвечает.' : 'Нет связи с сервером.';
+  final tail = serverDown ? 'Подождите пару минут.' : 'Проверьте интернет.';
+  if (lastOkAt == null) return '$head $tail';
   final t = lastOkAt.toLocal();
   String two(int v) => v.toString().padLeft(2, '0');
-  return 'Нет связи с сервером. Данные на ${two(t.hour)}:${two(t.minute)}. Проверьте интернет.';
+  return '$head Данные на ${two(t.hour)}:${two(t.minute)}. $tail';
 }

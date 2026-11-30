@@ -20,7 +20,17 @@ class UnreachableAlert {
 }
 
 class UnreachableAlerts extends ValueNotifier<List<UnreachableAlert>> {
-  UnreachableAlerts() : super(const []);
+  UnreachableAlerts({DateTime Function()? clock})
+      : _now = clock ?? DateTime.now,
+        super(const []);
+
+  final DateTime Function() _now;
+
+  /// 1.3.4 (77) critic MED-2: once someone opened the order, the server sync
+  /// does not put it back on the bar for this long (they are calling, or the
+  /// customer said «привезите в 18:00»). A new push still shows at once.
+  static const Duration serverQuiet = Duration(minutes: 15);
+  final Map<int, DateTime> _openedAt = {};
 
   /// Adds (or refreshes the text of) the alert for [orderId], oldest first.
   /// A repeat push for the same order keeps its place in the queue.
@@ -39,6 +49,8 @@ class UnreachableAlerts extends ValueNotifier<List<UnreachableAlert>> {
   /// decision. Never replaces an alert already up (the push's own words win).
   void addFromServer(int orderId, String text) {
     if (value.any((a) => a.orderId == orderId)) return;
+    final opened = _openedAt[orderId];
+    if (opened != null && _now().difference(opened) < serverQuiet) return;
     value = List.unmodifiable([...value, UnreachableAlert(orderId, text, fromServer: true)]);
   }
 
@@ -57,11 +69,14 @@ class UnreachableAlerts extends ValueNotifier<List<UnreachableAlert>> {
 
   /// The order's screen opened: its alert is done.
   void dismiss(int orderId) {
+    _openedAt[orderId] = _now();
+    if (_openedAt.length > 200) _openedAt.remove(_openedAt.keys.first);
     if (!value.any((a) => a.orderId == orderId)) return;
     value = List.unmodifiable(value.where((a) => a.orderId != orderId));
   }
 
   void clear() {
+    _openedAt.clear();
     if (value.isNotEmpty) value = const [];
   }
 }

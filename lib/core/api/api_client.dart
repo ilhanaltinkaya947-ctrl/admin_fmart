@@ -39,7 +39,7 @@ class ApiClient {
       onResponse: (resp, handler) {
         final code = resp.statusCode ?? 200;
         if (code == 502 || code == 503 || code == 504) {
-          this.health.failed();
+          this.health.failed(null, true);
         } else {
           this.health.ok();
         }
@@ -47,7 +47,7 @@ class ApiClient {
       },
       onError: (e, handler) async {
         if (isNoLinkError(e)) {
-          this.health.failed();
+          this.health.failed(null, e.response != null);
         } else if (e.response != null) {
           this.health.ok();
         }
