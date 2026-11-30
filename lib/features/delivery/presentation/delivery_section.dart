@@ -11,7 +11,7 @@ import 'courier_map_page.dart';
 const Map<String, String> _kYandexStatusRu = {
   'new': 'Создана',
   'estimating': 'Расчёт стоимости',
-  'estimating_failed': 'Ошибка расчёта',
+  'estimating_failed': 'Яндекс не смог рассчитать доставку',
   'ready_for_approval': 'Ожидает подтверждения',
   'accepted': 'Принята',
   'performer_lookup': 'Поиск курьера',
@@ -38,12 +38,20 @@ const Map<String, String> _kYandexStatusRu = {
 String _yandexStatusRu(String code) =>
     _kYandexStatusRu[code.toLowerCase()] ?? code;
 
-// Statuses where Yandex no longer accepts accept/cancel calls. Sending
-// either returns 4xx and the admin gets a generic "Не удалось". Hide
-// the action buttons instead so the only path from here is "Обновить
-// статус" or "Ссылка курьера" (the link is fine to keep — it's a
-// read-only redirect).
+// Statuses where the claim is over: Yandex no longer accepts accept/cancel
+// calls (either returns 4xx and the admin gets a generic «Не удалось»), and a
+// new courier may be called («Заново вызвать курьера», the returned card's
+// «Доставить повторно»). The action buttons are hidden here, so the paths
+// left are «Обновить статус», «Ссылка курьера» (a read-only redirect) and the
+// new call.
+//
+// 1.3.4 (77): `estimating_failed` (Yandex could not price the claim) is ended
+// too. delivery-service treats it as ended (delivery_service.py create_claim
+// terminal set, poller.py, courier_view.py `ended`), so a new claim is
+// allowed; before 77 the app kept it «live» and offered neither a new call
+// nor anything else: a dead end.
 const Set<String> _kTerminalYandexStatuses = {
+  'estimating_failed',
   'delivered',
   'delivered_finish',
   'returned',
@@ -116,6 +124,44 @@ CreateClaimRequestDto buildCreateClaimRequest({
       userPhone: phone,
       contactName: (contactName == null || contactName.trim().isEmpty) ? null : contactName.trim(),
     );
+
+/// 1.3.4 (77): no map point for the customer or the store. Staff cannot fix
+/// coordinates themselves, so the message says who can.
+const String kNoMapAddressText = 'Нет адреса на карте. Позвоните Ильхану.';
+
+/// 1.3.4 (77): what «Вызвать курьера» says when it fails, in plain Russian.
+///
+/// [serverMessage] is DeliveryError.message from create: either
+/// delivery-service's own Russian refusal (the order-state gate in
+/// create_claim, «Заказ не оплачен. Курьера вызывать нельзя.» and its
+/// siblings) or the cubit's fallback for everything else (an English detail,
+/// a timeout, a 5xx). The known refusals keep their meaning in shorter words;
+/// anything else gets one honest line instead of raw server text.
+String courierCallErrorText(String? serverMessage) {
+  final m = (serverMessage ?? '').toLowerCase();
+  if (m.contains('не оплачен')) {
+    return 'Заказ не оплачен. Курьера вызвать нельзя.';
+  }
+  if (m.contains('уже завершён') || m.contains('уже завершен')) {
+    return 'Заказ уже завершён. Курьера вызвать нельзя.';
+  }
+  if (m.contains('возвращён полностью') || m.contains('возвращен полностью')) {
+    return 'По заказу сделан полный возврат. Курьера вызвать нельзя.';
+  }
+  if (m.contains('отменён') || m.contains('отменен')) {
+    return 'Заказ отменён. Курьера вызвать нельзя.';
+  }
+  if (m.contains('отложен')) {
+    return 'Заказ отложен. Сначала выпустите его, потом вызывайте курьера.';
+  }
+  if (m.contains('не готов к доставке')) {
+    return 'Заказ ещё не готов к доставке. Проверьте его статус.';
+  }
+  return kCourierCallFailedText;
+}
+
+const String kCourierCallFailedText =
+    'Не удалось вызвать курьера. Попробуйте ещё раз через минуту.';
 
 /// Whether the order page may send a re-request with these coordinates (the
 /// same check `_create` makes; Yandex and the backend fail without them).
@@ -194,7 +240,7 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
     // базовая валидация координат (иначе бэк/яндекс упадут)
     if (!hasClaimCoordinates(widget.storeCoordinates, widget.shippingLat, widget.shippingLng)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Нет координат для доставки/магазина')),
+        const SnackBar(content: Text(kNoMapAddressText)),
       );
       return;
     }
@@ -218,6 +264,13 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
     );
 
     await cubit.create(dto);
+    if (!mounted) return;
+    final after = cubit.state;
+    if (after is DeliveryError && after.fromCreate) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(courierCallErrorText(after.message))),
+      );
+    }
   }
 
   Future<void> _acceptClaim(String claimId, int version) async {
@@ -495,7 +548,10 @@ class _YandexDeliverySectionState extends State<YandexDeliverySection> {
 
                 if (st is DeliveryError) ...[
                   const SizedBox(height: 8),
-                  Text(st.message, style: const TextStyle(color: Colors.red)),
+                  Text(
+                    st.fromCreate ? courierCallErrorText(st.message) : st.message,
+                    style: const TextStyle(color: Colors.red),
+                  ),
                 ],
               ],
             );

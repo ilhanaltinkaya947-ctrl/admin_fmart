@@ -180,7 +180,7 @@ void main() {
     });
 
     test('tap: counter and markShown only for a new order', () {
-      final h = _handler(app, 'onNotificationClick = (data) async {');
+      final h = _handler(app, 'onNotificationClick = (data, {title, body}) async {');
       expect(h, contains('final isNewOrder = isNewOrderPush(data);'));
       expect(h, contains('if (isNewOrder) _newOrderCounter.bump();'));
       expect(h, contains('if (isNewOrder) newOrderDialogGuard.markShown(orderId);'));
@@ -556,10 +556,10 @@ void main() {
   });
 
   // ---------------------------------------------------------------- 5. version
-  group('1.3.3 (76)', () {
+  group('1.3.4 (77)', () {
     test('pubspec and the push extension carry the same version', () {
       expect(File('pubspec.yaml').readAsStringSync(),
-          contains('\nversion: 1.3.3+76\n'));
+          contains('\nversion: 1.3.4+77\n'));
       final pbx =
           File('ios/Runner.xcodeproj/project.pbxproj').readAsStringSync();
       // Debug, Release, Profile of the extension target.
@@ -571,8 +571,8 @@ void main() {
       expect(blocks.length, 3);
       for (final b in blocks) {
         final head = b.split('name = ').first;
-        expect(head, contains('MARKETING_VERSION = 1.3.3;'));
-        expect(head, contains('CURRENT_PROJECT_VERSION = 76;'));
+        expect(head, contains('MARKETING_VERSION = 1.3.4;'));
+        expect(head, contains('CURRENT_PROJECT_VERSION = 77;'));
       }
     });
   });

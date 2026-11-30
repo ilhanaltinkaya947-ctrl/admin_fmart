@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
 import '../../../core/format/money.dart';
+import '../../../core/services/returned_orders_sync.dart' show returnedOrders;
 import '../../../core/widgets/empty_state.dart';
 import '../../../core/widgets/skeleton_list.dart';
 import '../../auth/state/auth_cubit.dart';
@@ -420,6 +421,19 @@ class _OrdersListPageState extends State<OrdersListPage> {
           // Renders only on a самовывоз order still waiting at
           // the counter, because that is the only case
           // order-service sends a deadline for at all.
+          // 1.3.4 (77) G4: a delivery order the courier brought back and
+          // nobody has decided on. The list endpoint does not carry
+          // `returned_to_store`; ReturnedOrdersSync reads each candidate's
+          // detail (login, resume, every 3 min) and the order screen keeps it
+          // in step. Same style as «Не забрали в срок».
+          if (o.fulfillmentType.toLowerCase().trim() != 'pickup' &&
+              kReturnedCardStatuses.contains(o.status.toLowerCase().trim()))
+            ValueListenableBuilder<Map<int, bool>>(
+              valueListenable: returnedOrders,
+              builder: (context, ids, _) => ids.containsKey(o.id)
+                  ? ReturnedListCue(noContact: ids[o.id]!)
+                  : const SizedBox.shrink(),
+            ),
           if (o.isPickupOverdue) ...[
             const SizedBox(height: 2),
             Row(
@@ -479,3 +493,37 @@ class _OrdersListPageState extends State<OrdersListPage> {
     );
   }
 }
+
+/// 1.3.4 (77) G4: the red line under a returned delivery order in the list.
+class ReturnedListCue extends StatelessWidget {
+  final bool noContact;
+  const ReturnedListCue({super.key, required this.noContact});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      key: const ValueKey('returned-list-cue'),
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        children: [
+          const Icon(Icons.assignment_return_outlined, size: 12, color: Colors.red),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              returnedListCueText(noContact: noContact),
+              style: const TextStyle(
+                fontSize: 12,
+                color: Colors.red,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String returnedListCueText({required bool noContact}) => noContact
+    ? 'Клиент не ответил, заказ вернулся. Позвоните клиенту.'
+    : 'Курьер вернул заказ. Позвоните клиенту.';

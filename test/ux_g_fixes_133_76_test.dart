@@ -124,7 +124,7 @@ void main() {
       for (final cls in ['weak', 'strong']) {
         final s = pickupHandoverStep(pickup('ready-for-delivery', alcohol: cls))!;
         expect(s.label, 'Выдать заказ');
-        expect(s.confirmBody, contains('Проверьте документ: покупателю есть 21 год'));
+        expect(s.confirmBody, contains('Проверьте документ: покупателю должно быть не меньше 21 года'));
         expect(s.confirmBody, contains('алкоголь не выдавайте'));
         expect(s.confirmBody, contains('Отменить это действие нельзя.'));
         expect(s.hint, contains('21'));

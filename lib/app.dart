@@ -11,6 +11,9 @@ import 'core/services/new_order_counter.dart';
 import 'core/services/morning_check_push.dart';
 import 'core/services/staff_push.dart';
 import 'core/services/unreachable_alerts.dart';
+import 'core/services/connection_health.dart';
+import 'core/services/returned_orders_sync.dart';
+import 'core/widgets/offline_bar.dart';
 import 'core/widgets/unreachable_bar.dart';
 import 'core/services/new_order_dialog_guard.dart';
 import 'core/services/onesignal_service.dart';
@@ -89,6 +92,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   final MorningCheckLauncher _morningCheckLauncher = MorningCheckLauncher();
   OrderWatcher? _watcher;
 
+  // 1.3.4 (77) MED-2: the amber bar and the list cue from server state.
+  late final ReturnedOrdersSync _returnedSync;
+  Timer? _returnedTimer;
+  static const Duration _returnedEvery = Duration(minutes: 3);
+
   /// Which store [_watcher] was built for. A watcher only carries valid
   /// dedupe state for the store it was created against.
   int? _watcherStoreId;
@@ -138,6 +146,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
 
     _sound = SoundService();
     _newOrderCounter = NewOrderCounter();
+    _returnedSync = ReturnedOrdersSync(repo: _ordersRepo);
 
     _setupOneSignalForegroundHandler();
     _setupOneSignalClickHandler();
@@ -325,7 +334,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
   }
 
   void _setupOneSignalClickHandler() {
-    widget.oneSignalService.onNotificationClick = (data) async {
+    widget.oneSignalService.onNotificationClick = (data, {title, body}) async {
       // Push TAPPED while backgrounded or killed. Record it for the badge, then
       // route to the order. On a cold start the click can fire before the
       // navigator + auth exist; if so, stash the id and let the AuthCubit
@@ -355,8 +364,11 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           return;
         }
         if (alarmShowing.value) {
-          unreachableAlerts.add(
-              orderId, quietStaffPushText(data, orderId: orderId));
+          // 1.3.4 (77) LOW-3: the push's own title and body, so the bar says
+          // what the push said (a refusal reads «Курьер везёт заказ
+          // обратно», not «Клиент не отвечает»).
+          unreachableAlerts.add(orderId,
+              quietStaffPushText(data, title: title, body: body, orderId: orderId));
           return;
         }
       }
@@ -474,13 +486,21 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     // and ticks immediately, but leaves the dedupe list and the cursor alone.
     if (_watcher != null && _watcherStoreId == storeId) {
       _watcher!.start(interval: const Duration(seconds: 10));
+      _startReturnedSync(storeId);
       return;
     }
 
     // Store actually changed (or first start). Now a fresh watcher is correct:
     // the dedupe list refers to another store's orders.
+    // A real store switch (not the first start): another store's returned
+    // orders must not stay on this one's bar or list (77).
+    final switched = _watcherStoreId != null && _watcherStoreId != storeId;
     await _watcher?.stop();
     _watcherStoreId = storeId;
+    if (switched) {
+      _returnedSync.reset();
+      unreachableAlerts.clear();
+    }
 
     _watcher = OrderWatcher(
       prefsStorage: _prefsStorage,
@@ -501,12 +521,28 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     // walk-up customer order could sit invisible long enough for the
     // operator to assume the system was dead.
     _watcher!.start(interval: const Duration(seconds: 10));
+    _startReturnedSync(storeId, force: true);
+  }
+
+  /// 1.3.4 (77) MED-2: read the store's returned orders now (unless one ran
+  /// within the last minute) and again every [_returnedEvery] while the app
+  /// is in front. Timers stop with the app in background; resume restarts.
+  void _startReturnedSync(int storeId, {bool force = false}) {
+    unawaited(_returnedSync.sync(storeId: storeId, force: force));
+    _returnedTimer?.cancel();
+    _returnedTimer = Timer.periodic(_returnedEvery, (_) async {
+      final id = await _prefsStorage.getSelectedStoreId();
+      if (id != null) unawaited(_returnedSync.sync(storeId: id));
+    });
   }
 
   Future<void> _stopWatcher() async {
     await _watcher?.stop();
     _watcher = null;
     _watcherStoreId = null;
+    _returnedTimer?.cancel();
+    _returnedTimer = null;
+    _returnedSync.reset();
   }
 
   @override
@@ -550,6 +586,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _watcher?.stop();
     _watcher = null;
+    _returnedTimer?.cancel();
     _newOrderCounter.dispose();
     _morningCheckLauncher.dispose();
     _sound.dispose();
@@ -611,7 +648,8 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           navigatorKey: _navKey,
           debugShowCheckedModeBanner: false,
           // 1.3.0 S2: the red «Не приняты» bar above every screen.
-          builder: (context, child) => UnacceptedBarFrame(
+          // 1.3.4 (77) G11: «Нет связи» on top of everything.
+          builder: (context, child) => OfflineBarFrame(child: UnacceptedBarFrame(
             onOpen: (id) {
               _watcher?.snooze(); // they are acting on it: no ring for 3 min
               if (openOrderScreens.contains(id)) return; // already on screen
@@ -628,7 +666,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               },
               child: child ?? const SizedBox.shrink(),
             ),
-          ),
+          )),
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFEE6F00)),
             useMaterial3: true,
@@ -663,6 +701,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
               }
               if (state is Unauthenticated) {
                 unreachableAlerts.clear(); // G1 (76): not the next user's
+                connectionHealth.reset(); // 77 G11
                 await _stopWatcher();
                 // Wipe user-scoped state so the next admin signing in
                 // on the same device doesn't briefly see the previous

@@ -158,7 +158,7 @@ class ReturnedToStoreCard extends StatelessWidget {
             const Text(
               'Заказ давно ждёт решения: магазину отправлено напоминание.',
               key: ValueKey('returned-card-reminded'),
-              style: TextStyle(fontSize: 12, color: _ink),
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _ink),
             ),
           ],
         ],

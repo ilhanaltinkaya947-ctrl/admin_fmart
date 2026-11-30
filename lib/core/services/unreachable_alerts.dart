@@ -11,7 +11,12 @@ import 'package:flutter/foundation.dart';
 class UnreachableAlert {
   final int orderId;
   final String text;
-  const UnreachableAlert(this.orderId, this.text);
+  /// 1.3.4 (77): added from server state (ReturnedOrdersSync), not a push.
+  /// Only these are taken away by the next sync when the server no longer
+  /// has the order waiting; a push alert can be for the courier still on his
+  /// way back (no `returned_to_store` yet) and stays until the order opens.
+  final bool fromServer;
+  const UnreachableAlert(this.orderId, this.text, {this.fromServer = false});
 }
 
 class UnreachableAlerts extends ValueNotifier<List<UnreachableAlert>> {
@@ -28,6 +33,26 @@ class UnreachableAlerts extends ValueNotifier<List<UnreachableAlert>> {
       list.add(UnreachableAlert(orderId, text));
     }
     value = List.unmodifiable(list);
+  }
+
+  /// 1.3.4 (77): server state says [orderId] came back and waits for a
+  /// decision. Never replaces an alert already up (the push's own words win).
+  void addFromServer(int orderId, String text) {
+    if (value.any((a) => a.orderId == orderId)) return;
+    value = List.unmodifiable([...value, UnreachableAlert(orderId, text, fromServer: true)]);
+  }
+
+  /// 1.3.4 (77): drop alerts the server no longer backs. [noLongerWaiting]:
+  /// orders read just now without `returned_to_store` (a decision was taken
+  /// or a new courier is on it); only alerts the sync itself added go. [left]:
+  /// orders no longer in «Готов к доставке» / «Доставляется» (done,
+  /// cancelled): those go whatever added them.
+  void retainFromServer({required Set<int> noLongerWaiting, required Set<int> left}) {
+    final next = value
+        .where((a) => !left.contains(a.orderId))
+        .where((a) => !(a.fromServer && noLongerWaiting.contains(a.orderId)))
+        .toList();
+    if (next.length != value.length) value = List.unmodifiable(next);
   }
 
   /// The order's screen opened: its alert is done.

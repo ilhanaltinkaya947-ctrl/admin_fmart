@@ -319,7 +319,7 @@ void main() {
 
     test('tap: opens the section, does not count an order', () {
       final src = File('lib/app.dart').readAsStringSync();
-      final h = handler(src, 'onNotificationClick = (data) async {');
+      final h = handler(src, 'onNotificationClick = (data, {title, body}) async {');
       final branch = h.indexOf('if (isMorningCheckPush(data))');
       expect(branch, greaterThan(-1));
       final ret = h.indexOf('return;', branch);

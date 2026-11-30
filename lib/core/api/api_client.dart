@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import '../services/connection_health.dart';
 import '../storage/token_storage.dart';
 
 class ApiClient {
@@ -11,11 +12,17 @@ class ApiClient {
   /// Lock to prevent concurrent token refresh attempts.
   Completer<bool>? _refreshCompleter;
 
+  /// 1.3.4 (77) G11: where request outcomes are reported (the app-wide one
+  /// unless a test passes its own).
+  final ConnectionHealth health;
+
   ApiClient({
     required String baseUrl,
     required this.tokenStorage,
     required this.onUnauthorized,
-  }) : dio = Dio(BaseOptions(
+    ConnectionHealth? health,
+  }) : health = health ?? connectionHealth,
+       dio = Dio(BaseOptions(
     baseUrl: baseUrl,
     connectTimeout: const Duration(seconds: 20),
     receiveTimeout: const Duration(seconds: 20),
@@ -28,7 +35,22 @@ class ApiClient {
         }
         handler.next(options);
       },
+      // 1.3.4 (77) G11: every server answer proves the link; see ConnectionHealth.
+      onResponse: (resp, handler) {
+        final code = resp.statusCode ?? 200;
+        if (code == 502 || code == 503 || code == 504) {
+          this.health.failed();
+        } else {
+          this.health.ok();
+        }
+        handler.next(resp);
+      },
       onError: (e, handler) async {
+        if (isNoLinkError(e)) {
+          this.health.failed();
+        } else if (e.response != null) {
+          this.health.ok();
+        }
         final code = e.response?.statusCode;
 
         // Skip the refresh-on-401 dance for /gw/auth/refresh itself.

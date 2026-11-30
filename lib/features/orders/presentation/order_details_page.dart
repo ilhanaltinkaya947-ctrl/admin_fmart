@@ -35,6 +35,8 @@ import 'widgets/order_flag_chip.dart';
 import '../../../core/services/order_watcher.dart' show unacceptedOrders;
 import '../../../core/services/order_watcher.dart' show openOrderScreens;
 import '../../../core/services/unreachable_alerts.dart' show unreachableAlerts;
+import '../../../core/services/returned_orders_sync.dart' show noteReturnedOrder;
+import '../models/canceled_while_picking.dart';
 import '../../delivery/state/delivery_cubit.dart';
 
 class OrderDetailsPage extends StatefulWidget {
@@ -202,6 +204,9 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         returnedAllowsCancel(_order.status, _order.returnedToStore);
   }
 
+  // 1.3.4 (77) G8: a poll saw the order cancelled while it was being picked.
+  bool _canceledWhilePicking = false;
+
   // 29.11 (nr29): «Клиент не ответил» card.
   bool _switchingPickup = false;
   bool _recalling = false;
@@ -257,7 +262,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         return;
       }
       if (!hasClaimCoordinates(storeState.coordinates, _order.shippingLat, _order.shippingLng)) {
-        say('Нет координат для доставки/магазина');
+        say(kNoMapAddressText);
         return;
       }
       final cubit = context.read<DeliveryCubit>();
@@ -307,8 +312,12 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       final after = cubit.state;
       if (after is DeliveryReady && !isTerminalYandexStatus(after.status)) {
         say('Новый курьер вызван');
+      } else if (after is DeliveryReady && after.status.toLowerCase() == 'estimating_failed') {
+        // 77: the new claim itself could not be priced.
+        say('Яндекс не смог рассчитать доставку. Попробуйте ещё раз через минуту. '
+            'Если снова не получится, позвоните Ильхану.');
       } else if (after is DeliveryError) {
-        say('Не удалось вызвать курьера: ${after.message}');
+        say(after.fromCreate ? courierCallErrorText(after.message) : kCourierCallFailedText);
       } else {
         say('Курьер не вызван. Нажмите «Обновить статус» в блоке Яндекс.Доставки.');
       }
@@ -484,6 +493,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           _dropStalePreviews(fresh);
           _order = fresh;
         });
+        noteReturnedOrder(fresh); // 77: list cue in step
       }
     } catch (_) {/* the 8s poll will catch up */}
   }
@@ -722,7 +732,13 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       }
 
       final statusChanged = fresh.status != _order.status;
+      // 77 G8: changed here = changed elsewhere (see canceled_while_picking.dart).
+      final canceledNow = statusChanged && canceledWhilePicking(_order.status, fresh.status);
       setState(() {
+        if (canceledNow) _canceledWhilePicking = true;
+        if (statusChanged && !kCanceledStatuses.contains(fresh.status.trim().toLowerCase())) {
+          _canceledWhilePicking = false;
+        }
         _dropStalePreviews(fresh);
         _order = fresh;
         _refundStateSeen |= fresh.refundStateSupported;
@@ -739,6 +755,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           }
         }
       });
+      noteReturnedOrder(fresh); // 77: list cue in step
+      if (canceledNow) HapticFeedback.heavyImpact();
       // Waiting on a refund and the ledger was not re-read since the tap
       // (the load right after it was skipped or failed): read it now.
       if (_refundAwaiting && !_refundLedgerFresh) unawaited(_loadRefunds());
@@ -792,6 +810,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           _selectedStatus = null;
         }
       });
+      noteReturnedOrder(fresh); // 77: list cue in step
     } catch (_) {
       // Keep what is on screen.
     }
@@ -3570,6 +3589,10 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
+          if (_canceledWhilePicking) ...[
+            _CanceledWhilePickingBanner(orderId: _order.id),
+            const SizedBox(height: 12),
+          ],
           _StatusBadge(
             status: _order.status,
             fulfillmentType: _order.fulfillmentType,
@@ -5222,6 +5245,36 @@ class _ItemRefundLine extends StatelessWidget {
         fontWeight: FontWeight.w700,
         color: Color(0xFFE65100),
       ),
+    );
+  }
+}
+
+/// 1.3.4 (77) G8: red, first thing on the page, stays while the page is open.
+class _CanceledWhilePickingBanner extends StatelessWidget {
+  final int orderId;
+  const _CanceledWhilePickingBanner({required this.orderId});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('canceled-while-picking'),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFEBEE),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE57373)),
+      ),
+      child: Row(children: [
+        const Icon(Icons.block_rounded, color: Color(0xFFC62828), size: 24),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            canceledWhilePickingText(orderId),
+            style: const TextStyle(
+                fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFFB71C1C)),
+          ),
+        ),
+      ]),
     );
   }
 }

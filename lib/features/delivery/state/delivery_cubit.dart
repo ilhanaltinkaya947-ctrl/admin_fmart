@@ -117,7 +117,7 @@ class DeliveryCubit extends Cubit<DeliveryState> {
       // "something failed", so the natural response was to tap again, which
       // can never succeed. Falls back to the generic message for transport
       // failures and for internal English details.
-      _safeEmit(DeliveryError(backendDetail(e) ?? 'Не удалось создать заявку'));
+      _safeEmit(DeliveryError(backendDetail(e) ?? 'Не удалось создать заявку', fromCreate: true));
     }
   }
 

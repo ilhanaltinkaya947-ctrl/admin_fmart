@@ -1064,8 +1064,9 @@ const int kAlcoholLegalAge = 21;
 
 /// 1.3.3 (76), UX review G6: the ID check line in the «Выдать заказ» confirm.
 String alcoholIdCheckText() =>
-    'В заказе алкоголь. Проверьте документ: покупателю есть $kAlcoholLegalAge год? '
-    'Если документа нет или покупателю меньше $kAlcoholLegalAge года, алкоголь не выдавайте.';
+    'В заказе алкоголь. Проверьте документ: покупателю должно быть не меньше '
+    '$kAlcoholLegalAge года. Если документа нет или покупателю меньше '
+    '$kAlcoholLegalAge года, алкоголь не выдавайте.';
 
 /// The one-tap step for a pickup order at [status], or null if there isn't one.
 ///
@@ -1118,8 +1119,8 @@ PickupHandoverStep? pickupHandoverStep(
         toStatus: 'completed',
         label: 'Выдать заказ',
         hint: alcohol
-            ? 'Алкоголь: проверьте документ, покупателю должен быть '
-                '$kAlcoholLegalAge год. Сверьте имя и последние 4 цифры телефона выше.'
+            ? 'Алкоголь: проверьте документ, покупателю должно быть не меньше '
+                '$kAlcoholLegalAge года. Сверьте имя и последние 4 цифры телефона выше.'
             : 'Сверьте имя и последние 4 цифры телефона выше.',
         // Confirmed: terminal, and it pushes «Заказ выдан» to the customer.
         confirmTitle: 'Выдать заказ №${o.id}?',

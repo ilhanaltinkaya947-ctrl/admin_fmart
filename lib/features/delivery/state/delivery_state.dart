@@ -64,7 +64,11 @@ class DeliveryReady extends DeliveryState {
 
 class DeliveryError extends DeliveryState {
   final String message;
-  const DeliveryError(this.message);
+  /// 1.3.4 (77): the error came from «Вызвать курьера» (create). Only then the
+  /// screen maps it through courierCallErrorText; a failed status refresh or
+  /// load keeps its own words.
+  final bool fromCreate;
+  const DeliveryError(this.message, {this.fromCreate = false});
   @override
-  List<Object?> get props => [message];
+  List<Object?> get props => [message, fromCreate];
 }

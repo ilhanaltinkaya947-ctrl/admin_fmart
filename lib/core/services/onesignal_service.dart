@@ -62,7 +62,13 @@ class OneSignalService {
           'has_additional_data': event.notification.additionalData != null,
         },
       ));
-      await onNotificationClick?.call(data);
+      // 1.3.4 (77): title and body ride along, so a tap that lands in the
+      // amber bar (alarm ringing) shows the push's own words.
+      await onNotificationClick?.call(
+        data,
+        title: event.notification.title,
+        body: event.notification.body,
+      );
     });
   }
 
@@ -118,5 +124,9 @@ class OneSignalService {
     String? title,
     String? body,
   })? onForegroundNotification;
-  Future<void> Function(Map<String, dynamic> data)? onNotificationClick;
+  Future<void> Function(
+    Map<String, dynamic> data, {
+    String? title,
+    String? body,
+  })? onNotificationClick;
 }
