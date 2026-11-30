@@ -13,7 +13,6 @@ import 'package:admin_fmart/features/delivery/presentation/delivery_section.dart
 import 'package:admin_fmart/features/orders/data/orders_repository.dart';
 import 'package:admin_fmart/features/orders/models/canceled_while_picking.dart';
 import 'package:admin_fmart/features/orders/models/order_models.dart';
-import 'package:admin_fmart/features/orders/models/returned_to_store.dart';
 import 'package:admin_fmart/features/orders/presentation/orders_list_page.dart'
     show ReturnedListCue, returnedListCueText;
 import 'package:admin_fmart/features/orders/presentation/widgets/returned_to_store_card.dart';
@@ -361,6 +360,9 @@ void main() {
 
     test('wiring: login, resume, every 3 min, store switch and logout reset', () {
       final app = File('lib/app.dart').readAsStringSync();
+      // critic LOW-2: picking a store restarts watcher + sync; leaving one drops its alerts
+      expect(app, contains('child: BlocListener<StoreCubit, StoreState>('));
+      expect(app, contains('if (authed && st.storeId != _watcherStoreId) {'));
       expect(app, contains('_startReturnedSync(storeId, force: true);'));
       expect(app, contains('_startReturnedSync(storeId);'));
       expect(app, contains('static const Duration _returnedEvery = Duration(minutes: 3);'));
@@ -403,6 +405,10 @@ void main() {
       expect('final canceledNow = _g8(fresh);'.allMatches(page).length, 3);
       expect('_applyG8(canceledNow, fresh);'.allMatches(page).length, 3);
       expect('_ownTerminalAt = DateTime.now(); // 77 critic LOW-1'.allMatches(page).length, 2);
+      // round 2: a refused cancel or refund clears the mark at once
+      expect(page, contains("_ownTerminalAt = null; // 77 critic round 2: refused, nothing of ours to hide"));
+      expect(page, contains("if (!res.success) _ownTerminalAt = null; // 77 critic round 2"));
+      expect(page, contains("if (e.statusCode != null) _ownTerminalAt = null;"));
       expect(page, contains('_CanceledWhilePickingBanner(orderId: _order.id)'));
     });
   });

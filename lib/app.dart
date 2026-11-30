@@ -721,7 +721,25 @@ class _AppState extends State<App> with WidgetsBindingObserver {
                 ctx.read<SlotTemplatesCubit>().reset();
               }
             },
-            child: const _RootRouter(),
+            // 1.3.4 (77) critic LOW-2: «Сменить магазин» used to keep store
+            // A's amber bar and list cue on store B until the next resume.
+            // Picking a store now restarts the watcher and the sync for it
+            // (the store is saved to prefs before StoreSelected is emitted);
+            // leaving a store drops its alerts at once.
+            child: BlocListener<StoreCubit, StoreState>(
+              listener: (ctx, st) {
+                if (st is StoreSelected) {
+                  final authed = ctx.read<AuthCubit>().state is Authenticated;
+                  if (authed && st.storeId != _watcherStoreId) {
+                    unawaited(_startWatcherIfPossible());
+                  }
+                } else if (st is StoreNotSelected) {
+                  _returnedSync.reset();
+                  unreachableAlerts.clear();
+                }
+              },
+              child: const _RootRouter(),
+            ),
           ),
         ),
       ),

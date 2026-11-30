@@ -14,10 +14,15 @@ class AuthCubit extends Cubit<AuthState> {
   final TokenStorage tokenStorage;
   final AuthRepository authRepository;
 
+  /// How the cold-start retry waits (a test passes an instant one).
+  final Future<void> Function(Duration) wait;
+
   AuthCubit({
     required this.tokenStorage,
     required this.authRepository,
-  }) : super(AuthLoading());
+    Future<void> Function(Duration)? wait,
+  })  : wait = wait ?? ((d) => Future<void>.delayed(d)),
+        super(AuthLoading());
 
   Future<void> bootstrap() async {
     final has = await tokenStorage.hasTokens();
@@ -34,20 +39,34 @@ class AuthCubit extends Cubit<AuthState> {
       emit(Unauthenticated());
       return;
     }
-    try {
-      final user = await authRepository.me();
-      _bindOneSignalExternalUserId(user.id);
-      emit(Authenticated(user: user));
-    } catch (e) {
-      // Only nuke saved tokens when it's a *real* auth failure (401
-      // after refresh exhausted, or 403). Transient network / server
-      // errors must NOT clear tokens — that defeated "Запомнить меня"
-      // the first time the iPad had flaky wifi at app launch and forced
-      // a re-login despite a valid refresh token still on disk.
-      if (_isAuthFailure(e)) {
-        await tokenStorage.clear();
+    // 1.3.4 (77): a store iPad that restarts on weak Wi-Fi must come back
+    // logged in, not on the login screen (no watcher, no siren until someone
+    // types a password). A transient failure (timeout, no network, 5xx, a
+    // refresh with no verdict) keeps the tokens and tries again, 3 s
+    // doubling to 30 s, while the loader and the offline bar show. Only a
+    // real auth failure (401 after refresh exhausted, or 403) logs out.
+    var delay = const Duration(seconds: 3);
+    while (!isClosed) {
+      try {
+        final user = await authRepository.me();
+        _bindOneSignalExternalUserId(user.id);
+        if (!isClosed) emit(Authenticated(user: user));
+        return;
+      } catch (e) {
+        if (_isAuthFailure(e)) {
+          await tokenStorage.clear();
+          if (!isClosed) emit(Unauthenticated());
+          return;
+        }
       }
-      emit(Unauthenticated());
+      await wait(delay);
+      // Logged out meanwhile (or tokens wiped elsewhere): stop.
+      if (!await tokenStorage.hasTokens()) {
+        if (!isClosed) emit(Unauthenticated());
+        return;
+      }
+      final next = delay * 2;
+      delay = next > const Duration(seconds: 30) ? const Duration(seconds: 30) : next;
     }
   }
 

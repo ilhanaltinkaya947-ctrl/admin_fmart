@@ -1703,6 +1703,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       }
       final String text;
       if (!res.success) {
+        _ownTerminalAt = null; // 77 critic round 2: refused, nothing of ours to hide
         text = res.message.isNotEmpty ? res.message : 'Не удалось отменить';
       } else if (isRefund && _refundAwaiting) {
         text = _refundStateView?.text ?? kRefundPendingText;
@@ -1720,6 +1721,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         await _settleUnknownCancel(repo, storeState);
         return;
       }
+      // A refusal with a status: nothing happened. No status: unknown, keep.
+      if (e.statusCode != null) _ownTerminalAt = null;
       _showMoneyPathError(e, retry, 'Не удалось отменить заказ');
     } catch (_) {
       if (!mounted) return;
@@ -3490,6 +3493,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       );
 
       if (!mounted) return;
+      if (!res.success) _ownTerminalAt = null; // 77 critic round 2
       if (res.success) {
         // Against the CAPTURED amount, for the same reason the sheet sizes the
         // refund against it: totalAmount has already been shrunk by any earlier
@@ -3534,6 +3538,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         SnackBar(content: Text(res.message.isNotEmpty ? res.message : (res.success ? 'Возврат оформлен' : 'Не удалось оформить возврат'))),
       );
     } on RefundOverOwedException catch (e) {
+      _ownTerminalAt = null; // refused, nothing applied (77 critic round 2)
       // 1.3.1: the server says this refund goes above what the customer is
       // owed (the data moved since the sheet opened, or an older summary).
       // Not an error: the same confirm step as the sheet, with the SERVER's
@@ -3550,6 +3555,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         confirmOverOwed: true,
       );
     } on OrdersApiException catch (e) {
+      if (e.statusCode != null) _ownTerminalAt = null; // 77 critic round 2
       if (!mounted) return;
       _showMoneyPathError(
         e,
