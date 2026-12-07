@@ -668,6 +668,12 @@ class OrderItem {
   final String? uom;
   final StockCheck? stockCheck;
 
+  /// mi07 (1.3.5): what the customer asked for THIS line if it is not on the
+  /// shelf: 'replace' (заменить похожим) or 'remove' (убрать, не заменять).
+  /// Null on old orders, old servers, and while the server switch is off; then
+  /// the order-level [Order.missingItemChoice] applies exactly as in 1.3.4.
+  final String? missingChoice;
+
   OrderItem({
     required this.id,
     required this.productId,
@@ -685,6 +691,7 @@ class OrderItem {
     this.weighedAt,
     this.uom,
     this.stockCheck,
+    this.missingChoice,
   });
 
   bool get isPicked => pickedAt != null;
@@ -751,6 +758,7 @@ class OrderItem {
         : DateTime.tryParse(j['weighed_at'].toString()),
     uom: j['uom']?.toString(),
     stockCheck: StockCheck.tryParse(j['stock_check']),
+    missingChoice: parseLineMissingChoice(j['missing_choice']),
   );
 
   OrderItem copyWith({
@@ -782,7 +790,17 @@ class OrderItem {
         weighedAt: weighedAt ?? this.weighedAt,
         uom: uom,
         stockCheck: stockCheck ?? this.stockCheck,
+        missingChoice: missingChoice,
       );
+}
+
+/// mi07: the per-line choice as the server sends it. Only 'replace' and
+/// 'remove' are known; anything else (absent, null, a typo, a non-string)
+/// reads as null, i.e. «no per-line choice», never as a guess.
+String? parseLineMissingChoice(Object? v) {
+  if (v is! String) return null;
+  final t = v.trim();
+  return (t == 'replace' || t == 'remove') ? t : null;
 }
 
 /// `int` from an int, a JSON double, or a numeric string. Null when absent or

@@ -3016,9 +3016,13 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     try {
       // 257: the customer asked not to be called and not to get a
       // replacement: straight to removal (its usual confirmation).
-      if (_order.missingItemChoice == MissingItemChoice.remove) {
-        await _removeOutOfStock(item);
-      } else if (AdminFeatureFlags.instance.substitution) {
+      // mi07 (1.3.5): the line's own choice comes first (missingActionFor).
+      final action = missingActionFor(
+        orderChoice: _order.missingItemChoice,
+        lineChoice: item.missingChoice,
+        substitutionFlag: AdminFeatureFlags.instance.substitution,
+      );
+      if (action == MissingAction.pickSubstitute) {
         await _openSubstitutePicker(item, outOfStock: true);
       } else {
         await _removeOutOfStock(item);

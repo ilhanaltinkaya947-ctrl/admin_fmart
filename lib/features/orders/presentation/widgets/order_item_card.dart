@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/format/money.dart';
 import '../../models/order_models.dart';
+import '../missing_item_choice_banner.dart';
 import '../weight_format.dart';
 
 /// What the picker chose in a line's «Проверьте наличие ▾» (26.10).
@@ -148,6 +149,11 @@ class OrderItemCard extends StatelessWidget {
                       key: const ValueKey('stock-check-reasons'),
                       style: TextStyle(fontSize: 12, color: Colors.orange.shade800),
                     ),
+                  ],
+                  // mi07: the customer's per-line «если не будет».
+                  if (LineMissingChoiceChip.label(item.missingChoice) != null) ...[
+                    const SizedBox(height: 6),
+                    LineMissingChoiceChip(choice: item.missingChoice),
                   ],
                   const SizedBox(height: 6),
                   if (item.product.sku != null && item.product.sku!.isNotEmpty)

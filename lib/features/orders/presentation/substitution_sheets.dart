@@ -522,6 +522,11 @@ class _SubstitutePickerSheetState extends State<_SubstitutePickerSheet> {
                         ? '${widget.item.orderedG ?? 0} г · ${_money(_origPerKg)}/кг · весовой, не дороже за кг'
                         : '$_qty шт · ${_money(_origUnitPrice)} · подберём равную или дешевле',
                     style: const TextStyle(fontSize: 12, color: ST.ink2)),
+                // mi07: the line's own choice first, then the order's.
+                if (LineMissingChoiceChip.label(widget.item.missingChoice) != null) ...[
+                  const SizedBox(height: 8),
+                  LineMissingChoiceChip(choice: widget.item.missingChoice),
+                ],
                 if (MissingItemChoice.label(_choice) != null) ...[
                   const SizedBox(height: 8),
                   MissingItemChoiceBanner(choice: _choice),
