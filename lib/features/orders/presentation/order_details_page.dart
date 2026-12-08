@@ -954,6 +954,30 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   }
 
 
+  bool _addedCheckBusy = false;
+
+  /// 1.3.6: before «Собран». Decided on the SERVER's order (critic MED-1: an
+  /// add-on applied since the last poll must not slip past), then asks while
+  /// an added line is unticked. false = stop (asked «назад», a second tap
+  /// while the first check runs, or the page left).
+  Future<bool> _addedLinesOk() async {
+    if (_addedCheckBusy) return false;
+    _addedCheckBusy = true;
+    try {
+      await _refetchOrder(timeout: const Duration(seconds: 3));
+      if (!mounted) return false;
+      if (addedUnpicked(_order.items).isEmpty) return true;
+      _confirmOpen = true;
+      try {
+        return await confirmAddedBeforePacked(context, _order.items);
+      } finally {
+        _confirmOpen = false;
+      }
+    } finally {
+      _addedCheckBusy = false;
+    }
+  }
+
   Future<void> _changeStatus() async {
     // Entry guard, not just a disabled button. A disabled button is a
     // rendering fact; this is the invariant. Re-entry here races a handover
@@ -978,16 +1002,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     }
 
     // 1.3.6: lines the customer added and paid for, still unticked.
-    if (status == 'ready-for-delivery' && addedUnpicked(_order.items).isNotEmpty) {
-      _confirmOpen = true;
-      final bool go;
-      try {
-        go = await confirmAddedBeforePacked(context, _order.items);
-      } finally {
-        _confirmOpen = false;
-      }
-      if (!go || !mounted) return;
-    }
+    if (status == 'ready-for-delivery' && !await _addedLinesOk()) return;
+    if (!mounted) return;
 
     setState(() {
       _saving = true;
@@ -1094,6 +1110,10 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     // is simply closed from one side.
     if (_handingOver || _saving || _actionLoading) return;
 
+    // 1.3.6: lines the customer added and paid for, still unticked.
+    if (toStatus == 'ready-for-delivery' && !await _addedLinesOk()) return;
+    if (!mounted) return;
+
     // Resolved BEFORE the confirm dialog: reading it after the await is a
     // use_build_context_synchronously violation, and the widget can be gone by
     // then. Same ordering _releaseOrder uses.
@@ -1108,18 +1128,6 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     // or another manager, may have advanced the order. Replaying the original
     // toStatus then fires a transition that is no longer valid from the CURRENT
     // status — at best an opaque rejection, at worst a step backwards.
-    // 1.3.6: lines the customer added and paid for, still unticked.
-    if (toStatus == 'ready-for-delivery' && addedUnpicked(_order.items).isNotEmpty) {
-      _confirmOpen = true;
-      final bool go;
-      try {
-        go = await confirmAddedBeforePacked(context, _order.items);
-      } finally {
-        _confirmOpen = false;
-      }
-      if (!go || !mounted) return;
-    }
-
     final fromStatus = _order.status;
     Future<void> retry() {
       if (_order.status != fromStatus) {

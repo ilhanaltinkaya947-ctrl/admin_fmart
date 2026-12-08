@@ -121,8 +121,10 @@ Future<bool> confirmAddedBeforePacked(BuildContext context, List<OrderItem> item
     context: context,
     builder: (c) => AlertDialog(
       key: const ValueKey('added-unpicked-dialog'),
+      scrollable: true,
       title: const Text('Клиент добавил товары'),
       content: Text('Эти товары клиент оплатил отдельно, они ещё не отмечены собранными:\n\n$names\n\n'
+          'Если товара нет, отметьте «Нет в наличии» на его строке: деньги вернутся клиенту.\n\n'
           'Отметить заказ «Собран» без них?'),
       actions: [
         ElevatedButton(
