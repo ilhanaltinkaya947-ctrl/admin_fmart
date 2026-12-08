@@ -20,6 +20,7 @@ import 'missing_item_choice_banner.dart';
 import 'substitution_sheets.dart';
 import '_sub_tokens.dart';
 import '../models/order_models.dart';
+import 'added_by_customer.dart';
 import '../../stores/state/store_cubit.dart';
 import '../../delivery/presentation/delivery_section.dart';
 import 'weight_format.dart';
@@ -976,6 +977,18 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       return;
     }
 
+    // 1.3.6: lines the customer added and paid for, still unticked.
+    if (status == 'ready-for-delivery' && addedUnpicked(_order.items).isNotEmpty) {
+      _confirmOpen = true;
+      final bool go;
+      try {
+        go = await confirmAddedBeforePacked(context, _order.items);
+      } finally {
+        _confirmOpen = false;
+      }
+      if (!go || !mounted) return;
+    }
+
     setState(() {
       _saving = true;
       _error = null;
@@ -1095,6 +1108,18 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     // or another manager, may have advanced the order. Replaying the original
     // toStatus then fires a transition that is no longer valid from the CURRENT
     // status — at best an opaque rejection, at worst a step backwards.
+    // 1.3.6: lines the customer added and paid for, still unticked.
+    if (toStatus == 'ready-for-delivery' && addedUnpicked(_order.items).isNotEmpty) {
+      _confirmOpen = true;
+      final bool go;
+      try {
+        go = await confirmAddedBeforePacked(context, _order.items);
+      } finally {
+        _confirmOpen = false;
+      }
+      if (!go || !mounted) return;
+    }
+
     final fromStatus = _order.status;
     Future<void> retry() {
       if (_order.status != fromStatus) {
@@ -3691,6 +3716,11 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
+          ],
+          // 1.3.6: lines the customer added after paying, on top, unmissable.
+          if (items.any((it) => it.isAddedByCustomer)) ...[
+            const SizedBox(height: 8),
+            AddedByCustomerBlock(items: items),
           ],
           if (_itemsEditable) ...[
             const SizedBox(height: 8),

@@ -674,6 +674,11 @@ class OrderItem {
   /// the order-level [Order.missingItemChoice] applies exactly as in 1.3.4.
   final String? missingChoice;
 
+  /// 1.3.6 «Добавлено клиентом» (order-service ao08): how many units of this
+  /// line the customer ADDED to the paid order (an add-on, paid separately).
+  /// 0 on every other line, old orders and old servers (key absent).
+  final int addedQty;
+
   OrderItem({
     required this.id,
     required this.productId,
@@ -692,9 +697,13 @@ class OrderItem {
     this.uom,
     this.stockCheck,
     this.missingChoice,
+    this.addedQty = 0,
   });
 
   bool get isPicked => pickedAt != null;
+
+  /// The customer added (some of) this line after paying.
+  bool get isAddedByCustomer => addedQty > 0;
 
   /// A step-weight line, decided by the snapshot being COMPLETE.
   ///
@@ -759,6 +768,7 @@ class OrderItem {
     uom: j['uom']?.toString(),
     stockCheck: StockCheck.tryParse(j['stock_check']),
     missingChoice: parseLineMissingChoice(j['missing_choice']),
+    addedQty: parseAddedQty(j['added_qty']),
   );
 
   OrderItem copyWith({
@@ -791,7 +801,15 @@ class OrderItem {
         uom: uom,
         stockCheck: stockCheck ?? this.stockCheck,
         missingChoice: missingChoice,
+        addedQty: addedQty,
       );
+}
+
+/// 1.3.6: items[].added_qty as the server sends it: a positive whole number,
+/// else 0 (absent, null, negative, a string we cannot read).
+int parseAddedQty(Object? v) {
+  final n = v is num ? v.toInt() : int.tryParse(v?.toString() ?? '');
+  return (n != null && n > 0) ? n : 0;
 }
 
 /// mi07: the per-line choice as the server sends it. Only 'replace' and
