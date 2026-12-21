@@ -556,10 +556,10 @@ void main() {
   });
 
   // ---------------------------------------------------------------- 5. version
-  group('1.3.6 (79)', () {
+  group('1.3.7 (80)', () {
     test('pubspec and the push extension carry the same version', () {
       expect(File('pubspec.yaml').readAsStringSync(),
-          contains('\nversion: 1.3.6+79\n'));
+          contains('\nversion: 1.3.7+80\n'));
       final pbx =
           File('ios/Runner.xcodeproj/project.pbxproj').readAsStringSync();
       // Debug, Release, Profile of the extension target.
@@ -571,9 +571,14 @@ void main() {
       expect(blocks.length, 3);
       for (final b in blocks) {
         final head = b.split('name = ').first;
-        expect(head, contains('MARKETING_VERSION = 1.3.6;'));
-        expect(head, contains('CURRENT_PROJECT_VERSION = 79;'));
+        expect(head, contains('MARKETING_VERSION = 1.3.7;'));
+        expect(head, contains('CURRENT_PROJECT_VERSION = 80;'));
       }
+    });
+    test('21.12: the new OneSignal app ID, the old one gone', () {
+      final cfg = File('lib/core/api/api_config.dart').readAsStringSync();
+      expect(cfg, contains("oneSignalAppId = '25cf33d0-198c-4971-8d6e-842cb0d94cf9'"));
+      expect(cfg, isNot(contains('db306b7b-eb8d-49f4-8fd0-b4f312afd1a3')));
     });
   });
 }
