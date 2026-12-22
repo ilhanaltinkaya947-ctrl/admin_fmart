@@ -24,11 +24,12 @@ Map<String, dynamic> _line(int id, {bool picked = false, String? cat, int? catId
     };
 
 Map<String, dynamic> _order(List<Map<String, dynamic>> items,
-        {String status = 'processing', String fulfillment = 'delivery'}) =>
+        {String status = 'processing', String fulfillment = 'delivery', bool gate = false}) =>
     {
       ...weighedOrderJson(status: status, items: items),
       'fulfillment_type': fulfillment,
       'weight_settled': true,
+      if (gate) 'ready_requires_picked': true,
     };
 
 class _GateRepo extends FakeOrdersRepository {
@@ -66,15 +67,31 @@ void main() {
       expect(unpickedLines(Order.fromJson(_order([_line(1)], status: 'ready-for-delivery'))), 0);
     });
 
-    test('the reason names how many are left, only on the ready step', () {
-      final o = Order.fromJson(_order([_line(1), _line(2, picked: true), _line(3)]));
+    test('flag true: the reason names how many are left, only on the ready step', () {
+      final o = Order.fromJson(_order([_line(1), _line(2, picked: true), _line(3)], gate: true));
+      expect(o.readyRequiresPicked, isTrue);
       expect(readyGateReason(o, orderNextStep(o)), 'Отметьте все товары (осталось 2)');
-      final done = Order.fromJson(_order([_line(1, picked: true), _line(2, picked: true)]));
+      expect(readyProgressHint(o, orderNextStep(o)), isNull);
+      final done = Order.fromJson(_order([_line(1, picked: true), _line(2, picked: true)], gate: true));
       expect(readyGateReason(done, orderNextStep(done)), isNull);
-      final pickup = Order.fromJson(_order([_line(1)], fulfillment: 'pickup'));
+      final pickup = Order.fromJson(_order([_line(1)], fulfillment: 'pickup', gate: true));
       expect(readyGateReason(pickup, orderNextStep(pickup)), 'Отметьте все товары (осталось 1)');
-      final paid = Order.fromJson(_order([_line(1)], status: 'paid'));
+      final paid = Order.fromJson(_order([_line(1)], status: 'paid', gate: true));
       expect(readyGateReason(paid, orderNextStep(paid)), isNull); // «Принять заказ»
+    });
+
+    test('flag absent (or not true): no block, a progress hint only', () {
+      final o = Order.fromJson(_order([_line(1), _line(2, picked: true), _line(3)]));
+      expect(o.readyRequiresPicked, isFalse);
+      expect(readyGateReason(o, orderNextStep(o)), isNull);
+      expect(readyProgressHint(o, orderNextStep(o)), 'Отмечено 1 из 3');
+      final odd = Order.fromJson({..._order([_line(1)]), 'ready_requires_picked': 'true'});
+      expect(odd.readyRequiresPicked, isFalse);
+      final done = Order.fromJson(_order([_line(1, picked: true)]));
+      expect(readyProgressHint(done, orderNextStep(done)), isNull);
+      expect(o.copyWith(status: 'processing').readyRequiresPicked, isFalse);
+      final g = Order.fromJson(_order([_line(1)], gate: true));
+      expect(g.copyWith(status: 'processing').readyRequiresPicked, isTrue);
     });
 
     test('both ready steps ask «Пакеты упакованы и стоят на выдаче?»', () {
@@ -144,16 +161,32 @@ void main() {
           matching: find.byWidgetPredicate((w) => w is ElevatedButton),
         );
 
-    testWidgets('unticked lines: button disabled with «осталось N»', (t) async {
-      final repo = _repo(_order([_line(1), _line(2, picked: true)]));
+    testWidgets('flag true, unticked lines: button disabled with «осталось N»', (t) async {
+      final repo = _repo(_order([_line(1), _line(2, picked: true)], gate: true));
       await pumpOrderPage(t, repo);
       expect(find.text('Отметьте все товары (осталось 1)'), findsOneWidget);
       expect(t.widget<ElevatedButton>(readyButton()).onPressed, isNull);
       await disposePage(t);
     });
 
-    testWidgets('all ticked: asks about the bags, then calls the courier', (t) async {
-      final repo = _repo(_order([_line(1, picked: true), _line(2, picked: true)]));
+    testWidgets('flag absent, unticked lines: NOT blocked, hint, bags question, courier', (t) async {
+      final repo = _repo(_order([_line(1), _line(2, picked: true)]));
+      await pumpOrderPage(t, repo);
+      expect(find.byKey(const ValueKey('ready-gate-reason')), findsNothing);
+      expect(find.textContaining('Отмечено 1 из 2'), findsOneWidget);
+      expect(t.widget<ElevatedButton>(readyButton()).onPressed, isNotNull);
+      await t.tap(readyButton());
+      await settle(t);
+      expect(find.text('Пакеты упакованы и стоят на выдаче?'), findsOneWidget);
+      await t.tap(find.text('Да, вызвать курьера'));
+      await settle(t);
+      expect(repo.statuses, ['ready-for-delivery']);
+      await t.pump(const Duration(seconds: 11));
+      await disposePage(t);
+    });
+
+    testWidgets('flag true, all ticked: asks about the bags, then calls the courier', (t) async {
+      final repo = _repo(_order([_line(1, picked: true), _line(2, picked: true)], gate: true));
       await pumpOrderPage(t, repo);
       expect(find.byKey(const ValueKey('ready-gate-reason')), findsNothing);
       final readsBefore = repo.reads;
@@ -168,8 +201,8 @@ void main() {
       await disposePage(t);
     });
 
-    testWidgets('the fresh read finds an unticked line: stops, says how many', (t) async {
-      final repo = _repo(_order([_line(1, picked: true), _line(2, picked: true)]));
+    testWidgets('flag true, the fresh read finds an unticked line: stops, says how many', (t) async {
+      final repo = _repo(_order([_line(1, picked: true), _line(2, picked: true)], gate: true));
       await pumpOrderPage(t, repo);
       // Another iPad unticked line 2 since the last poll.
       ((repo.detail['items'] as List)[1] as Map).remove('picked_at');
@@ -182,7 +215,7 @@ void main() {
     });
 
     testWidgets('server 409 lines_not_picked: its message, no retry, re-read', (t) async {
-      final repo = _repo(_order([_line(1, picked: true)]))
+      final repo = _repo(_order([_line(1, picked: true)], gate: true))
         ..statusError = OrdersApiException('Отметьте все товары в заказе (осталось 1)',
             statusCode: 409, code: 'lines_not_picked');
       await pumpOrderPage(t, repo);

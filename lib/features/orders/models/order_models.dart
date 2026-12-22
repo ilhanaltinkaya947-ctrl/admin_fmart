@@ -110,6 +110,12 @@ class Order {
   /// never "not settled".
   final bool? weightSettled;
 
+  /// 1.3.8 (4b): order-service os22 sends `ready_requires_picked: true` for
+  /// stores in READY_REQUIRE_PICKED_STORE_IDS (owner 22.12: Фиркан only). Only
+  /// then is «Заказ собран» blocked while lines are unticked. Absent or false =
+  /// 1.3.7 behaviour (a hint, no block).
+  final bool readyRequiresPicked;
+
   /// Money already returned for weight, settle + manual «Разница по весу», as
   /// the server's money string. Null when absent.
   final String? weightRefundAmount;
@@ -204,6 +210,7 @@ class Order {
     required this.isPromo,
     this.closed = false,
     this.weightSettled,
+    this.readyRequiresPicked = false,
     this.weightRefundAmount,
     this.refundState,
     this.refundStateUpdatedAt,
@@ -354,6 +361,7 @@ class Order {
     // `is bool`, not a cast: a malformed value must read as unknown, never
     // crash the order screen.
     weightSettled: j['weight_settled'] is bool ? j['weight_settled'] as bool : null,
+    readyRequiresPicked: j['ready_requires_picked'] == true,
     weightRefundAmount: j['weight_refund_amount']?.toString(),
     refundState: normaliseRefundState(j['refund_state']),
     refundStateSupported: j.containsKey('refund_state'),
@@ -448,6 +456,7 @@ class Order {
         // Server facts, carried: an optimistic status or item edit must not
         // make a settled order look unsettled and re-open the weight fields.
         weightSettled: weightSettled,
+        readyRequiresPicked: readyRequiresPicked,
         weightRefundAmount: weightRefundAmount,
         // Server facts, carried: an optimistic status change after a refund
         // must not erase what the bank said.
@@ -1396,11 +1405,24 @@ int unpickedLines(Order o) {
 
 String readyGateText(int n) => 'Отметьте все товары (осталось $n)';
 
-/// Why «Заказ собран» is disabled, or null. Only the processing to ready step.
+/// Why «Заказ собран» is disabled, or null. Only the processing to ready step,
+/// and only when the server asks for it ([Order.readyRequiresPicked]).
 String? readyGateReason(Order o, PickupHandoverStep? step) {
+  if (!o.readyRequiresPicked) return null;
   if (step == null || step.toStatus != 'ready-for-delivery') return null;
   final n = unpickedLines(o);
   return n > 0 ? readyGateText(n) : null;
+}
+
+/// Stores without the block: «Отмечено N из M» under the button while lines
+/// are unticked, a hint only. Null when all are ticked or it does not apply.
+String? readyProgressHint(Order o, PickupHandoverStep? step) {
+  if (o.readyRequiresPicked) return null;
+  if (step == null || step.toStatus != 'ready-for-delivery') return null;
+  final n = unpickedLines(o);
+  if (n == 0) return null;
+  final total = o.items.length;
+  return 'Отмечено ${total - n} из $total';
 }
 
 /// 1.3.8 (4b): the server's 409 for «Готов» while lines are unticked.

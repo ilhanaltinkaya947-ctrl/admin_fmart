@@ -962,7 +962,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   /// an added line is unticked. false = stop (asked «назад», a second tap
   /// while the first check runs, or the page left).
   ///
-  /// 1.3.8 (4b) ready gate, on the same fresh read: while any line is not
+  /// 1.3.8 (4b) ready gate (only for `ready_requires_picked`), on the same fresh read: while any line is not
   /// ticked «Собрано» (removed / out-of-stock lines are gone, so they count as
   /// done) it stops with «Отметьте все товары (осталось N)». [askPacked]: the
   /// dropdown path also asks «Пакеты упакованы и стоят на выдаче?» (the big
@@ -973,7 +973,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     try {
       await _refetchOrder(timeout: const Duration(seconds: 3));
       if (!mounted) return false;
-      final unpicked = unpickedLines(_order);
+      final unpicked = _order.readyRequiresPicked ? unpickedLines(_order) : 0;
       if (unpicked > 0) {
         _showError(readyGateText(unpicked));
         return false;
@@ -1484,6 +1484,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     if (step == null) return const [];
     // 1.3.8 (4b): disabled, with how many lines are left, while any is unticked.
     final readyGate = readyGateReason(_order, step);
+    final readyHint = readyProgressHint(_order, step);
 
     return [
       const SizedBox(height: 16),
@@ -1530,6 +1531,15 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           readyGate,
           key: const ValueKey('ready-gate-reason'),
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFFC62828)),
+        )
+      else if (readyHint != null)
+        Text(
+          '$readyHint. ${step.hint}',
+          key: const ValueKey('ready-progress-hint'),
+          style: TextStyle(
+            fontSize: 13,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         )
       else if (_handoverBlocked(step))
         Text(
