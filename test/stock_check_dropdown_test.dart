@@ -16,7 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'weight_page_harness.dart';
 
-Map<String, dynamic> _line({int id = 8423, bool inStock = true, Object? check}) => {
+Map<String, dynamic> _line({int id = 8423, bool inStock = true, Object? check, bool till = false}) => {
       'id': id,
       'product_id': 66000 + id,
       'qty': 1,
@@ -24,6 +24,7 @@ Map<String, dynamic> _line({int id = 8423, bool inStock = true, Object? check}) 
       'total': '1775.00',
       'product': {'name': 'Яйцо Аймар 30шт $id', 'sku': '4870', 'image_url': null, 'in_stock': inStock, 'on_sale': false},
       if (check != null) 'stock_check': check,
+      if (till) 'till_sold_recently': true,
     };
 
 Future<void> _pumpCard(WidgetTester t, OrderItem item,
@@ -107,16 +108,17 @@ class _StockRepo extends FakeOrdersRepository {
     required int orderId,
     required int itemId,
     bool outOfStock = false,
+    String? reason,
   }) {
     removeOutOfStock.add(outOfStock);
-    return super.removeItem(orderId: orderId, itemId: itemId, outOfStock: outOfStock);
+    return super.removeItem(orderId: orderId, itemId: itemId, outOfStock: outOfStock, reason: reason);
   }
 }
 
-_StockRepo _repo({String status = 'processing', bool single = false}) {
+_StockRepo _repo({String status = 'processing', bool single = false, bool till = false}) {
   final base = fakeRepo(weighedOrderJson(status: status, items: [
     _line(id: 1, check: {'level': 'check', 'reasons': ['в 1С было 1 шт']}),
-    if (!single) _line(id: 2, check: {'level': 'ok', 'reasons': []}),
+    if (!single) _line(id: 2, check: {'level': 'ok', 'reasons': []}, till: till),
   ]));
   return _StockRepo(api: base.api, detail: base.detail);
 }
@@ -240,6 +242,15 @@ void main() {
       expect(sent[0].queryParameters, {'out_of_stock': true});
       expect(sent[1].queryParameters, isEmpty);
     });
+
+    test('1.3.8: the reason rides only on an out-of-stock removal', () async {
+      final reply = {'ok': true, 'order_id': 1, 'item_id': 2, 'removed': true, 'total_amount': 0};
+      final (repo, sent) = _capturing(reply);
+      await repo.removeItem(orderId: 1, itemId: 2, outOfStock: true, reason: 'not_found');
+      await repo.removeItem(orderId: 1, itemId: 2, reason: 'shelf_empty');
+      expect(sent[0].queryParameters, {'out_of_stock': true, 'reason': 'not_found'});
+      expect(sent[1].queryParameters, isEmpty);
+    });
   });
 
   group('on the order page', () {
@@ -284,6 +295,10 @@ void main() {
       await openMenu(t, 2);
       await t.tap(find.text('Нет в наличии').last);
       await settle(t);
+      // 1.3.8 (2a): the reason first.
+      expect(find.byKey(const ValueKey('missing-reason-dialog')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('missing-reason-shelf')));
+      await settle(t);
       // No POST: the «нет» is the hold the removal places.
       expect(repo.answers, isEmpty);
       expect(find.text('Убрать товар из заказа?'), findsOneWidget);
@@ -292,12 +307,96 @@ void main() {
       await settle(t);
       expect(repo.removeCalls, [2]);
       expect(repo.removeOutOfStock, [true]);
+      expect(repo.removeReasons, ['shelf_empty']);
+      await disposePage(t);
+    });
+
+    testWidgets('1.3.8: «Назад» on the reason does nothing', (t) async {
+      final repo = _repo();
+      await pumpOrderPage(t, repo);
+      await openMenu(t, 2);
+      await t.tap(find.text('Нет в наличии').last);
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('missing-reason-back')));
+      await settle(t);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(repo.removeCalls, isEmpty);
+      await disposePage(t);
+    });
+
+    testWidgets('1.3.8: «Не нашёл» with no till hint goes straight on, reason not_found', (t) async {
+      final repo = _repo();
+      await pumpOrderPage(t, repo);
+      await openMenu(t, 2);
+      await t.tap(find.text('Нет в наличии').last);
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('missing-reason-notfound')));
+      await settle(t);
+      expect(find.byKey(const ValueKey('check-elsewhere-dialog')), findsNothing);
+      await t.tap(find.textContaining('Убрать и вернуть'));
+      await settle(t);
+      expect(repo.removeReasons, ['not_found']);
+      await disposePage(t);
+    });
+
+    testWidgets('1.3.8: «Не нашёл» on a till seller asks to check elsewhere ONCE', (t) async {
+      final repo = _repo(till: true);
+      await pumpOrderPage(t, repo);
+      Future<void> pickNotFound() async {
+        await openMenu(t, 2);
+        await t.tap(find.text('Нет в наличии').last);
+        await settle(t);
+        await t.tap(find.byKey(const ValueKey('missing-reason-notfound')));
+        await settle(t);
+      }
+
+      await pickNotFound();
+      expect(find.text('Проверьте склад или другую полку'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('check-elsewhere-back')));
+      await settle(t);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(repo.removeCalls, isEmpty);
+      // Second time: not asked again, today's flow.
+      await pickNotFound();
+      expect(find.byKey(const ValueKey('check-elsewhere-dialog')), findsNothing);
+      await t.tap(find.textContaining('Убрать и вернуть'));
+      await settle(t);
+      expect(repo.removeReasons, ['not_found']);
+      await disposePage(t);
+    });
+
+    testWidgets('1.3.8: «Полка пустая» on a till seller does not ask to check elsewhere', (t) async {
+      final repo = _repo(till: true);
+      await pumpOrderPage(t, repo);
+      await openMenu(t, 2);
+      await t.tap(find.text('Нет в наличии').last);
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('missing-reason-shelf')));
+      await settle(t);
+      expect(find.byKey(const ValueKey('check-elsewhere-dialog')), findsNothing);
+      expect(find.text('Убрать товар из заказа?'), findsOneWidget);
+      await disposePage(t);
+    });
+
+    testWidgets('1.3.8: «Проверил, нет» goes on to today\'s flow', (t) async {
+      final repo = _repo(till: true);
+      await pumpOrderPage(t, repo);
+      await openMenu(t, 2);
+      await t.tap(find.text('Нет в наличии').last);
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('missing-reason-notfound')));
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('check-elsewhere-go')));
+      await settle(t);
+      expect(find.text('Убрать товар из заказа?'), findsOneWidget);
       await disposePage(t);
     });
 
     Future<void> pickMissingOnLast(WidgetTester t) async {
       await openMenu(t, 1);
       await t.tap(find.text('Нет в наличии').last);
+      await settle(t);
+      await t.tap(find.byKey(const ValueKey('missing-reason-shelf')));
       await settle(t);
     }
 
@@ -337,6 +436,9 @@ void main() {
       final card = t.widget<OrderItemCard>(find.byType(OrderItemCard).first);
       card.onStockAnswer!(StockAnswer.missing);
       card.onStockAnswer!(StockAnswer.missing);
+      await settle(t);
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('missing-reason-shelf')));
       await settle(t);
       expect(find.byType(AlertDialog), findsOneWidget);
       await t.tap(find.widgetWithText(ElevatedButton, 'Отменить заказ'));

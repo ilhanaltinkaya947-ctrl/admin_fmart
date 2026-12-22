@@ -139,7 +139,9 @@ void main() {
           'Покупатель получит уведомление, что заказ выдан. Отменить это действие нельзя.');
       expect(s.hint, 'Сверьте имя и последние 4 цифры телефона выше.');
       expect(s.confirmAction, 'Выдать');
-      expect(pickupHandoverStep(pickup('processing', alcohol: 'strong'))!.confirmTitle, isEmpty);
+      // 1.3.8 (4b): «Заказ собран» asks about the bags; no alcohol text there.
+      expect(pickupHandoverStep(pickup('processing', alcohol: 'strong'))!.confirmTitle,
+          'Пакеты упакованы и стоят на выдаче?');
     });
   });
 

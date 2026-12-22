@@ -679,6 +679,11 @@ class OrderItem {
   /// 0 on every other line, old orders and old servers (key absent).
   final int addedQty;
 
+  /// 1.3.8 (2a): the till sold this product in the last 2 days, so «Не нашёл»
+  /// is more likely a wrong shelf than an empty one. Only `true` counts; the
+  /// key is absent on today's server and while its switch is off.
+  final bool tillSoldRecently;
+
   OrderItem({
     required this.id,
     required this.productId,
@@ -698,6 +703,7 @@ class OrderItem {
     this.stockCheck,
     this.missingChoice,
     this.addedQty = 0,
+    this.tillSoldRecently = false,
   });
 
   bool get isPicked => pickedAt != null;
@@ -769,6 +775,7 @@ class OrderItem {
     stockCheck: StockCheck.tryParse(j['stock_check']),
     missingChoice: parseLineMissingChoice(j['missing_choice']),
     addedQty: parseAddedQty(j['added_qty']),
+    tillSoldRecently: j['till_sold_recently'] == true,
   );
 
   OrderItem copyWith({
@@ -802,6 +809,7 @@ class OrderItem {
         stockCheck: stockCheck ?? this.stockCheck,
         missingChoice: missingChoice,
         addedQty: addedQty,
+        tillSoldRecently: tillSoldRecently,
       );
 }
 
@@ -845,12 +853,20 @@ class ProductInfo {
   final bool inStock;
   final bool onSale;
 
+  /// 1.3.8 pick order: the catalog category (a stand-in for the aisle). Null
+  /// on today's server (it does not send them yet); the list then keeps the
+  /// server's order exactly as in 1.3.7.
+  final int? categoryId;
+  final String? categoryName;
+
   ProductInfo({
     required this.name,
     required this.sku,
     required this.imageUrl,
     required this.inStock,
     required this.onSale,
+    this.categoryId,
+    this.categoryName,
   });
 
   factory ProductInfo.fromJson(Map<String, dynamic> j) => ProductInfo(
@@ -859,6 +875,11 @@ class ProductInfo {
     imageUrl: j['image_url'] as String?,
     inStock: j['in_stock'] as bool? ?? false,
     onSale: j['on_sale'] as bool? ?? false,
+    categoryId: _asInt(j['category_id']),
+    categoryName: (j['category_name'] is String &&
+            (j['category_name'] as String).trim().isNotEmpty)
+        ? (j['category_name'] as String).trim()
+        : null,
   );
 }
 
@@ -1132,11 +1153,11 @@ PickupHandoverStep? pickupHandoverStep(
         toStatus: 'ready-for-delivery',
         label: 'Заказ собран',
         hint: 'Покупатель получит уведомление, что заказ можно забирать.',
-        // No confirmation: this is forward progress, not terminal, and a
-        // manager who collected the bag already knows they collected it.
-        confirmTitle: '',
-        confirmBody: '',
-        confirmAction: '',
+        // 1.3.8 (4b): «Готов» only when the bags are at the counter, the same
+        // question as on delivery (it used to go without a confirmation).
+        confirmTitle: kPackedQuestion,
+        confirmBody: 'Заказ №${o.id}. Покупатель получит уведомление, что заказ можно забирать.',
+        confirmAction: 'Да, на выдаче',
         successText: 'Заказ №${o.id} готов к выдаче',
       );
     // `partially-refunded` is NOT terminal, and on pickup it is the COMMON
@@ -1200,9 +1221,10 @@ PickupHandoverStep? orderNextStep(Order o, {bool ignoreOpenSubstitution = false}
       label: 'Заказ собран, вызвать курьера',
       hint: 'Курьер Яндекс приедет за заказом в магазин, покупатель получит уведомление.',
       // Confirmed: this books (and pays for) a Yandex courier.
-      confirmTitle: 'Вызвать курьера?',
-      confirmBody: 'Заказ №${o.id} собран и упакован? Курьер Яндекс приедет за ним в магазин.',
-      confirmAction: 'Вызвать курьера',
+      // 1.3.8 (4b): «Готов» means the bags are at the counter.
+      confirmTitle: kPackedQuestion,
+      confirmBody: 'Заказ №${o.id}. Курьер Яндекс приедет за ним в магазин.',
+      confirmAction: 'Да, вызвать курьера',
       successText: 'Курьер вызывается',
     );
   }
@@ -1357,6 +1379,70 @@ int unweighedWeightLines(Order o) {
   if (st != 'paid' && st != 'processing') return 0;
   if (o.weightSettled == true) return 0;
   return o.items.where((i) => i.isWeightLine && !i.isWeighed).length;
+}
+
+/// 1.3.8 (4b): the question before «Готов».
+const String kPackedQuestion = 'Пакеты упакованы и стоят на выдаче?';
+
+/// 1.3.8 (4b) ready gate: lines not yet ticked «Собрано» while the order is
+/// being picked. A removed or out-of-stock line is deleted from the order by
+/// the server, so it no longer counts: it is done. Mirrors order-service
+/// `count_picked_items` (order_items with picked_at null), which is what its
+/// 409 `lines_not_picked` counts.
+int unpickedLines(Order o) {
+  if (o.status.toLowerCase().trim() != 'processing') return 0;
+  return o.items.where((i) => !i.isPicked).length;
+}
+
+String readyGateText(int n) => 'Отметьте все товары (осталось $n)';
+
+/// Why «Заказ собран» is disabled, or null. Only the processing to ready step.
+String? readyGateReason(Order o, PickupHandoverStep? step) {
+  if (step == null || step.toStatus != 'ready-for-delivery') return null;
+  final n = unpickedLines(o);
+  return n > 0 ? readyGateText(n) : null;
+}
+
+/// 1.3.8 (4b): the server's 409 for «Готов» while lines are unticked.
+const String kLinesNotPickedCode = 'lines_not_picked';
+
+/// 1.3.8 (2a): why the line is missing, sent with the out-of-stock removal.
+enum MissingReason {
+  shelfEmpty('shelf_empty'),
+  notFound('not_found');
+
+  const MissingReason(this.wire);
+  final String wire;
+}
+
+/// 1.3.8 (2a): «Не нашёл» on a product the till sold in the last 2 days asks
+/// once to look in the store room or on another shelf.
+bool shouldAskCheckElsewhere(MissingReason reason, OrderItem item) =>
+    reason == MissingReason.notFound && item.tillSoldRecently;
+
+/// 1.3.8 (4b) pick order: by catalog category (a stand-in for the aisle), so
+/// one walk down the store picks the order. Stable: lines of one category,
+/// and every line without a category, keep the server's order. Lines without
+/// a category go last. With no category on any line this is the server's
+/// order unchanged.
+List<OrderItem> pickOrder(List<OrderItem> items) {
+  String? key(OrderItem i) {
+    final n = i.product.categoryName;
+    if (n != null) return n.toLowerCase();
+    final id = i.product.categoryId;
+    return id == null ? null : '\uffff$id';
+  }
+
+  final indexed = [for (var k = 0; k < items.length; k++) (k, items[k])];
+  indexed.sort((a, b) {
+    final ka = key(a.$2), kb = key(b.$2);
+    if (ka == null && kb == null) return a.$1.compareTo(b.$1);
+    if (ka == null) return 1;
+    if (kb == null) return -1;
+    final c = ka.compareTo(kb);
+    return c != 0 ? c : a.$1.compareTo(b.$1);
+  });
+  return [for (final e in indexed) e.$2];
 }
 
 /// The store's text, the same words the server's 409 uses.

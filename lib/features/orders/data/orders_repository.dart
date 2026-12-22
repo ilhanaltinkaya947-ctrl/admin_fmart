@@ -14,7 +14,11 @@ import '../models/refund_summary.dart';
 class OrdersApiException implements Exception {
   final String message;
   final int? statusCode;
-  OrdersApiException(this.message, {this.statusCode});
+
+  /// The server's machine code (order-service `{"detail", "code"}`), e.g.
+  /// 1.3.8 `lines_not_picked`. Null when the body has none.
+  final String? code;
+  OrdersApiException(this.message, {this.statusCode, this.code});
 
   @override
   String toString() => message;
@@ -75,6 +79,29 @@ String? _extractApiErrorMessage(DioException e) {
   return null;
 }
 
+/// order-service's error code: `code` at the top level (AppError handler) or
+/// inside a `detail` map. Null when absent.
+String? apiErrorCode(Object? data) {
+  if (data is! Map) return null;
+  final c = data['code'];
+  if (c is String && c.trim().isNotEmpty) return c.trim();
+  final d = data['detail'];
+  if (d is Map) {
+    final dc = d['code'];
+    if (dc is String && dc.trim().isNotEmpty) return dc.trim();
+  }
+  return null;
+}
+
+/// 1.3.8: the query for an out-of-stock removal. [reason] (`shelf_empty` /
+/// `not_found`) rides only on an out-of-stock removal. order-service reads
+/// query parameters by name and ignores unknown ones (FastAPI), so a server
+/// without the os22 change simply does not record it.
+Map<String, dynamic>? removeItemQuery({required bool outOfStock, String? reason}) {
+  if (!outOfStock) return null;
+  return {'out_of_stock': true, if (reason != null) 'reason': reason};
+}
+
 class OrdersRepository {
   final ApiClient api;
   OrdersRepository({required this.api});
@@ -128,6 +155,7 @@ class OrdersRepository {
       throw OrdersApiException(
         _extractApiErrorMessage(e) ?? 'Не удалось обновить статус',
         statusCode: e.response?.statusCode,
+        code: apiErrorCode(e.response?.data),
       );
     }
   }
@@ -452,10 +480,11 @@ class OrdersRepository {
     required int orderId,
     required int itemId,
     bool outOfStock = false,
+    String? reason,
   }) async {
     final resp = await api.dio.delete(
       '/gw/order/admin/orders/$orderId/items/$itemId',
-      queryParameters: outOfStock ? {'out_of_stock': true} : null,
+      queryParameters: removeItemQuery(outOfStock: outOfStock, reason: reason),
     );
     return OrderItemEditResult.fromJson(asJsonMap(resp.data));
   }

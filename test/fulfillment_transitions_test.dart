@@ -512,11 +512,11 @@ void main() {
       }
     });
 
-    test('processing offers «Заказ собран» with no confirmation', () {
+    test('processing offers «Заказ собран», asking whether the bags are at the counter (1.3.8)', () {
       final step = pickupHandoverStep(o('pickup', 'processing'))!;
       expect(step.toStatus, 'ready-for-delivery');
       expect(step.label, 'Заказ собран');
-      expect(step.confirmTitle, isEmpty); // forward progress, not terminal
+      expect(step.confirmTitle, 'Пакеты упакованы и стоят на выдаче?');
       expect(step.successText, contains('4312'));
     });
 

@@ -21,6 +21,7 @@ import 'substitution_sheets.dart';
 import '_sub_tokens.dart';
 import '../models/order_models.dart';
 import 'added_by_customer.dart';
+import 'missing_reason.dart';
 import '../../stores/state/store_cubit.dart';
 import '../../delivery/presentation/delivery_section.dart';
 import 'weight_format.dart';
@@ -960,22 +961,69 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   /// add-on applied since the last poll must not slip past), then asks while
   /// an added line is unticked. false = stop (asked «назад», a second tap
   /// while the first check runs, or the page left).
-  Future<bool> _addedLinesOk() async {
+  ///
+  /// 1.3.8 (4b) ready gate, on the same fresh read: while any line is not
+  /// ticked «Собрано» (removed / out-of-stock lines are gone, so they count as
+  /// done) it stops with «Отметьте все товары (осталось N)». [askPacked]: the
+  /// dropdown path also asks «Пакеты упакованы и стоят на выдаче?» (the big
+  /// button asks it in its own confirmation).
+  Future<bool> _addedLinesOk({bool askPacked = false}) async {
     if (_addedCheckBusy) return false;
     _addedCheckBusy = true;
     try {
       await _refetchOrder(timeout: const Duration(seconds: 3));
       if (!mounted) return false;
-      if (addedUnpicked(_order.items).isEmpty) return true;
+      final unpicked = unpickedLines(_order);
+      if (unpicked > 0) {
+        _showError(readyGateText(unpicked));
+        return false;
+      }
+      if (addedUnpicked(_order.items).isNotEmpty) {
+        _confirmOpen = true;
+        try {
+          if (!await confirmAddedBeforePacked(context, _order.items)) return false;
+        } finally {
+          _confirmOpen = false;
+        }
+        if (!mounted) return false;
+      }
+      if (!askPacked) return true;
       _confirmOpen = true;
       try {
-        return await confirmAddedBeforePacked(context, _order.items);
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            key: const ValueKey('packed-dialog'),
+            title: const Text(kPackedQuestion),
+            content: Text('Заказ №${_order.id}.'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.of(c).pop(false),
+                  child: const Text('Назад')),
+              ElevatedButton(
+                  onPressed: () => Navigator.of(c).pop(true),
+                  child: const Text('Да, на выдаче')),
+            ],
+          ),
+        );
+        return ok == true;
       } finally {
         _confirmOpen = false;
       }
     } finally {
       _addedCheckBusy = false;
     }
+  }
+
+  /// 1.3.8 (4b): the server refused «Готов» because lines are not ticked
+  /// (409 `lines_not_picked`). Not a failure to retry: show its own words and
+  /// re-read the order so the ticks on screen are the server's.
+  bool _handledLinesNotPicked(OrdersApiException e) {
+    if (e.statusCode != 409 || e.code != kLinesNotPickedCode) return false;
+    final msg = e.message.trim();
+    _showError(msg.isNotEmpty ? msg : readyGateText(unpickedLines(_order)));
+    unawaited(_refetchOrderNow());
+    return true;
   }
 
   Future<void> _changeStatus() async {
@@ -1002,7 +1050,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     }
 
     // 1.3.6: lines the customer added and paid for, still unticked.
-    if (status == 'ready-for-delivery' && !await _addedLinesOk()) return;
+    if (status == 'ready-for-delivery' && !await _addedLinesOk(askPacked: true)) return;
     if (!mounted) return;
 
     setState(() {
@@ -1040,6 +1088,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
       // "Address outside delivery zone" from the Yandex delivery proxy.
       // Show the actual message instead of swallowing it.
       if (!mounted) return;
+      if (_handledLinesNotPicked(e)) return;
       _showErrorWithRetry(e.message, _changeStatus);
     } catch (_) {
       if (!mounted) return;
@@ -1218,6 +1267,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         ),
       ));
     } on OrdersApiException catch (e, st) {
+      if (mounted && _handledLinesNotPicked(e)) return;
       // Reported, not just shown. Before this the ONLY record of a handover
       // failure was whatever the manager remembered to mention, so "how often
       // does this fail, and why" had no queryable answer — and a frozen pickup
@@ -1432,6 +1482,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
 
     final step = _pickupNextStep;
     if (step == null) return const [];
+    // 1.3.8 (4b): disabled, with how many lines are left, while any is unticked.
+    final readyGate = readyGateReason(_order, step);
 
     return [
       const SizedBox(height: 16),
@@ -1444,7 +1496,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
           // 1.3.0 S7: alcohol outside its legal hours may not be handed over
           // (server rule, sent as handover_block_reason). Disabled with the
           // reason below instead of a refusal after the tap.
-          onPressed: (_saving || _handingOver || _actionLoading || _handoverBlocked(step))
+          onPressed: (_saving || _handingOver || _actionLoading || _handoverBlocked(step) ||
+                  readyGate != null)
               ? null
               : () => _pickupAdvance(
                     toStatus: step.toStatus,
@@ -1472,7 +1525,13 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         ),
       ),
       const SizedBox(height: 8),
-      if (_handoverBlocked(step))
+      if (readyGate != null)
+        Text(
+          readyGate,
+          key: const ValueKey('ready-gate-reason'),
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFFC62828)),
+        )
+      else if (_handoverBlocked(step))
         Text(
           _order.handoverBlockReason!,
           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFFC62828)),
@@ -2933,6 +2992,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
         orderId: _order.id,
         itemId: item.id,
         outOfStock: outOfStock,
+        reason: outOfStock ? _missingReasons[item.id]?.wire : null,
       );
       if (!mounted) return;
       final updatedItems =
@@ -3047,6 +3107,13 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
     if (_markingMissing) return;
     _markingMissing = true;
     try {
+      // 1.3.8 (2a): why it is missing, before today's flow.
+      final reason = await askMissingReason(context, item);
+      if (reason == null || !mounted) return;
+      if (shouldAskCheckElsewhere(reason, item) && _checkElsewhereAsked.add(item.id)) {
+        if (!await confirmCheckedElsewhere(context, item) || !mounted) return;
+      }
+      _missingReasons[item.id] = reason;
       // 257: the customer asked not to be called and not to get a
       // replacement: straight to removal (its usual confirmation).
       // mi07 (1.3.5): the line's own choice comes first (missingActionFor).
@@ -3068,6 +3135,11 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   // True from a «Нет в наличии» pick until its flow (sheet, dialog, call)
   // is over.
   bool _markingMissing = false;
+
+  /// 1.3.8 (2a): the reason picked for a line, sent with its out-of-stock
+  /// removal; and the lines already asked «Проверьте склад» (once per line).
+  final Map<int, MissingReason> _missingReasons = {};
+  final Set<int> _checkElsewhereAsked = {};
 
   /// Out-of-stock removal of one line. The LAST line cannot be removed (the
   /// server refuses an empty order), and a plain cancel places no hold, so
@@ -3627,6 +3699,7 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
   @override
   Widget build(BuildContext context) {
     final items = _order.items;
+    final pickList = pickOrder(items); // 1.3.8 (4b)
 
     final storeState = context.watch<StoreCubit>().state;
     final StoreSelected? selectedStore = storeState is StoreSelected ? storeState : null;
@@ -3738,12 +3811,32 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
             ),
           ],
           const SizedBox(height: 8),
-          ...items.map((it) => Column(
+          // 1.3.8 (4b): pick order by catalog category (stand-in for the
+          // aisle), stable; the server's order when no category is sent.
+          ...pickList.indexed.map((e) {
+            final (k, it) = e;
+            final sorted = pickList;
+            final cat = it.product.categoryName;
+            final showCat = cat != null &&
+                (k == 0 || sorted[k - 1].product.categoryName != cat);
+            return Column(
                 // Keyed by the line: removing a line above must not hand its
                 // typed «Факт, г» (widget state) to the line that moves up.
                 key: ValueKey(it.id),
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (showCat)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, bottom: 4),
+                      child: Text(
+                        cat,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
                   OrderItemCard(
                     item: it,
                     editable: _itemsEditable,
@@ -3784,7 +3877,8 @@ class _OrderDetailsPageState extends State<OrderDetailsPage>
                     onCancel: (subId) => _cancelSubstitution(subId, it.id),
                   ),
                 ],
-              )),
+              );
+          }),
 
           // «Сборка завершена» — the ONE place weight money moves.
           //

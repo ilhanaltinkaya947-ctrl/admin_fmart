@@ -34,7 +34,8 @@ void main() {
     final s = orderNextStep(_o('processing'))!;
     expect(s.toStatus, 'ready-for-delivery');
     expect(s.label, 'Заказ собран, вызвать курьера');
-    expect(s.confirmTitle, 'Вызвать курьера?');
+    expect(s.confirmTitle, 'Пакеты упакованы и стоят на выдаче?'); // 1.3.8 (4b)
+    expect(s.confirmAction, 'Да, вызвать курьера');
     expect(s.successText, 'Курьер вызывается');
   });
 

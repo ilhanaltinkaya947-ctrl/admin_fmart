@@ -111,6 +111,8 @@ class FakeOrdersRepository extends OrdersRepository {
   Completer<void>? putGate;
   final List<int> weightPuts = [];
   final List<int> removeCalls = [];
+  /// 1.3.8: the `reason` sent with each removal (null = none).
+  final List<String?> removeReasons = [];
   int refundCalls = 0;
   /// 1.3.1: what each refund call sent.
   /// null = the request carried no confirm_over_owed at all (old server).
@@ -215,8 +217,10 @@ class FakeOrdersRepository extends OrdersRepository {
     required int orderId,
     required int itemId,
     bool outOfStock = false,
+    String? reason,
   }) async {
     removeCalls.add(itemId);
+    removeReasons.add(reason);
     final e = removeError;
     if (e != null) throw e;
     (detail['items'] as List).removeWhere((it) => (it as Map)['id'] == itemId);

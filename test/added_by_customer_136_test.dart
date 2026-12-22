@@ -132,7 +132,8 @@ void main() {
   group('wiring', () {
     test('both «Собран» paths ask first (dropdown and the handover button)', () {
       final src = File('lib/features/orders/presentation/order_details_page.dart').readAsStringSync();
-      expect("status == 'ready-for-delivery' && !await _addedLinesOk()".allMatches(src).length, 1);
+      // 1.3.8: the dropdown path also asks «Пакеты упакованы…» (askPacked).
+      expect("status == 'ready-for-delivery' && !await _addedLinesOk(askPacked: true)".allMatches(src).length, 1);
       expect("toStatus == 'ready-for-delivery' && !await _addedLinesOk()".allMatches(src).length, 1);
       // the server's order first (critic MED-1)
       expect(src.contains('await _refetchOrder(timeout: const Duration(seconds: 3));'), isTrue);

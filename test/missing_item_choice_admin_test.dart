@@ -89,6 +89,9 @@ void main() {
       await t.pump(const Duration(milliseconds: 400));
       await t.tap(find.text('Нет в наличии').last);
       await settle(t);
+      // 1.3.8 (2a): the reason first, then today's flow.
+      await t.tap(find.byKey(const ValueKey('missing-reason-shelf')));
+      await settle(t);
     }
 
     testWidgets('the choice is shown on the order', (t) async {
